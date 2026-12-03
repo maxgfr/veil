@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { fromHex, randomBytes, toHex, utf8 } from "./bytes";
+import { concat, fromHex, randomBytes, toHex, utf8 } from "./bytes";
 import {
   AeadError,
   decapsulate,
@@ -105,5 +105,20 @@ describe("pqbox adapter", () => {
     expect(await stretchPassphrase("correct horse", utf8("veil/v2/other-salt"))).not.toEqual(a);
     // "ﬁ" (U+FB01) normalizes to "fi" under NFKC.
     expect(await stretchPassphrase("ﬁ", salt)).toEqual(await stretchPassphrase("fi", salt));
+  }, 60_000);
+
+  test("Argon2id stretching matches fixed vectors (Argon2id v0x13, m=64 MiB, t=3, p=1)", async () => {
+    // The room's salt: "veil/v2/passphrase" || key. The CLI pins the same bytes (cli/src/crypto.rs).
+    const salt = concat(
+      utf8("veil/v2/passphrase"),
+      fromHex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"),
+    );
+    expect(toHex(await stretchPassphrase("correct horse", salt))).toBe(
+      "57c3376efc3f66511228d02adc32bc72ae49874b02c391bdda69a6e1096599b2",
+    );
+    // NFKC: "ﬁ" (U+FB01) becomes "fi" and "e" + U+0301 becomes "é" (U+00E9).
+    const nfkc = "74c1752d356dbafc0f815193b4c4399a8a459998865ffc45e806be995d5cc96f";
+    expect(toHex(await stretchPassphrase("\u{FB01}x cafe\u{301}", salt))).toBe(nfkc);
+    expect(toHex(await stretchPassphrase("fix caf\u{E9}", salt))).toBe(nfkc);
   }, 60_000);
 });

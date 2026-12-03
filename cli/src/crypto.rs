@@ -322,6 +322,22 @@ mod tests {
     }
 
     #[test]
+    fn argon2id_matches_fixed_vectors() {
+        // Argon2id v0x13, m = 64 MiB, t = 3, p = 1, 32 bytes, with the room's salt
+        // "veil/v2/passphrase" || key. The web app pins the same bytes (src/crypto/pq.test.ts).
+        let mut salt = b"veil/v2/passphrase".to_vec();
+        salt.extend(0u8..32);
+        assert_eq!(
+            hex::encode(argon2id("correct horse", &salt)),
+            "57c3376efc3f66511228d02adc32bc72ae49874b02c391bdda69a6e1096599b2"
+        );
+        // NFKC: U+FB01 becomes "fi" and "e" + U+0301 becomes U+00E9.
+        let nfkc = "74c1752d356dbafc0f815193b4c4399a8a459998865ffc45e806be995d5cc96f";
+        assert_eq!(hex::encode(argon2id("\u{FB01}x cafe\u{301}", &salt)), nfkc);
+        assert_eq!(hex::encode(argon2id("fix caf\u{E9}", &salt)), nfkc);
+    }
+
+    #[test]
     fn room_secrets_are_distinct() {
         let s = RoomSecrets::derive(&[9u8; 32], None);
         assert_ne!(s.sig_key, s.sas_salt);
