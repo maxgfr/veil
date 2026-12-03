@@ -207,7 +207,7 @@ export function Room(props: {
               role="img"
               aria-label="E2EE media"
               data-testid="e2ee-badge"
-              title="Audio and video frames are encrypted end to end"
+              title="Audio and video frames are encrypted end to end, with post-quantum keys"
             >
               <Icon name="shield" size={14} />
               {/* The shield alone on a phone, where the words push the bar into the buttons. */}

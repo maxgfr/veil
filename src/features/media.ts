@@ -13,7 +13,7 @@
  *    published in presence as `screenStream`.
  */
 import { type Bytes, utf8 } from "../crypto/bytes";
-import { hkdf } from "../crypto/room";
+import { hkdf } from "../crypto/pq";
 import type { SenderKeys } from "../crypto/senderkeys";
 import type { Peer } from "../mesh/peer";
 import type { CtrlMessage, MediaState } from "../mesh/protocol";
@@ -54,7 +54,7 @@ export function rtcConfigFor(mode: E2eeMode, base: RTCConfiguration): RTCConfigu
 }
 
 export async function mediaKey(senderKey: Uint8Array): Promise<Bytes> {
-  return hkdf(senderKey, utf8("veil/v1"), "media");
+  return hkdf(senderKey, utf8("veil/v2"), "media");
 }
 
 export interface Budget {

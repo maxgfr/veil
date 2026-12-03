@@ -15,20 +15,20 @@ describe("checkSupport", () => {
     expect(await probeSupport()).toBe(UNSUPPORTED);
   });
 
-  test("WebRTC, raw deflate and Ed25519/X25519 are enough", async () => {
+  test("WebRTC, raw deflate and WebAssembly are enough", async () => {
     g.RTCPeerConnection = class {};
     expect(await probeSupport()).toBeNull();
   });
 
-  test("a missing algorithm is reported, not thrown", async () => {
+  test("without WebAssembly (Lockdown Mode), it is reported, not thrown", async () => {
     g.RTCPeerConnection = class {};
-    const real = crypto.subtle.generateKey.bind(crypto.subtle);
-    crypto.subtle.generateKey = (() =>
-      Promise.reject(new DOMException("nope", "NotSupportedError"))) as typeof real;
+    const w = globalThis as { WebAssembly?: unknown };
+    const real = w.WebAssembly;
+    delete w.WebAssembly;
     try {
       expect(await probeSupport()).toBe(UNSUPPORTED);
     } finally {
-      crypto.subtle.generateKey = real;
+      w.WebAssembly = real;
     }
   });
 

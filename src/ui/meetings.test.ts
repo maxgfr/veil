@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import type { SealedStore } from "llm-connect";
 import { fromUtf8, utf8 } from "../crypto/bytes";
 import { newRoomKey, roomLink } from "../crypto/room";
-import type { LegacyOpener } from "./legacy-sealed";
 import {
   followOtherTabs,
   KEEP_AFTER_END_MS,
@@ -161,12 +160,7 @@ const sealedStore = (k: Promise<CryptoKey> | null): Pick<SealedStore, "seal" | "
   },
 });
 const sealer: Sealer = sealerFor("veil.meetings.v3", sealedStore(key));
-/** What the previous version sealed under its own device key, as the migration opens it. */
-const OLD = "old-device-key:";
-const oldSealed: LegacyOpener = async (text) =>
-  text.startsWith(OLD) ? { plain: text.slice(OLD.length) } : "gone";
-const tab = (storage: MeetingStorage | null, legacy: LegacyOpener = oldSealed) =>
-  meetingStore(storage, () => NOW, sealer, legacy);
+const tab = (storage: MeetingStorage | null) => meetingStore(storage, () => NOW, sealer);
 /** A store's first read of storage has settled. */
 const opened = async (s: MeetingStore) => {
   await s.refresh();
@@ -209,7 +203,7 @@ describe("meetingStore across tabs", () => {
     const legacy = meeting();
     storage.data.set("veil.meetings.v1", JSON.stringify([legacy]));
     const noKey = sealerFor("veil.meetings.v3", sealedStore(null));
-    const a = await opened(meetingStore(storage, () => NOW, noKey, oldSealed));
+    const a = await opened(meetingStore(storage, () => NOW, noKey));
     // The clear copy is still shown, and kept until it can be sealed.
     expect(a.meetings.value).toEqual([legacy]);
     expect(storage.data.has("veil.meetings.v1")).toBe(true);
@@ -218,40 +212,6 @@ describe("meetingStore across tabs", () => {
     expect(ids(a.meetings.value)).toEqual([legacy.id, x.id].sort());
     expect(a.saved.value).toBe(false);
     expect(storage.data.has("veil.meetings.v3")).toBe(false);
-  });
-
-  test("a list sealed under the previous device key is sealed again, then removed", async () => {
-    const storage = sharedStorage();
-    const x = meeting({ start: NOW + 10 * MIN });
-    const y = meeting({ start: NOW + 20 * MIN });
-    storage.data.set("veil.meetings.v2", OLD + JSON.stringify([x]));
-    storage.data.set("veil.meetings.v1", JSON.stringify([y]));
-    const a = await opened(tab(storage));
-    expect(ids(a.meetings.value)).toEqual([x.id, y.id]);
-    expect(storage.data.has("veil.meetings.v2")).toBe(false);
-    expect(storage.data.has("veil.meetings.v1")).toBe(false);
-    expect(ids(await stored(storage))).toEqual([x.id, y.id]);
-    expect([...storage.data.values()].join("")).not.toContain(x.link);
-  });
-
-  test("an old sealed list that can no longer be opened is dropped", async () => {
-    const storage = sharedStorage();
-    storage.data.set("veil.meetings.v2", "sealed under a key that is gone");
-    const a = await opened(tab(storage));
-    expect(a.meetings.value).toEqual([]);
-    expect(storage.data.has("veil.meetings.v2")).toBe(false);
-  });
-
-  test("an old sealed list is kept while its key is out of reach", async () => {
-    const storage = sharedStorage();
-    const x = meeting();
-    storage.data.set("veil.meetings.v2", OLD + JSON.stringify([x]));
-    const a = await opened(tab(storage, async () => "later"));
-    expect(a.meetings.value).toEqual([]);
-    expect(storage.data.get("veil.meetings.v2")).toBe(OLD + JSON.stringify([x]));
-    // Reachable again on the next visit: nothing was lost.
-    expect((await opened(tab(storage))).meetings.value).toEqual([x]);
-    expect(storage.data.has("veil.meetings.v2")).toBe(false);
   });
 
   test("a sealed text does not open under another name", async () => {

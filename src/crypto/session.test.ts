@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { AeadError } from "./aead";
-import { randomBytes, utf8 } from "./bytes";
+import { type Bytes, randomBytes, utf8 } from "./bytes";
+import { AeadError, encapsulate, kemKeygen } from "./pq";
 import {
   createIdentity,
   Handshake,
@@ -34,16 +34,28 @@ async function pair(opts: { bindB?: Uint8Array; fpSeenByB?: string } = {}) {
   return { a, b, ha, hb };
 }
 
+/** The whole exchange: hellos both ways, then ciphertexts both ways. */
+async function exchange(ha: Handshake, hb: Handshake): Promise<[PeerSession, PeerSession]> {
+  const [ctA, ctB] = await Promise.all([ha.accept(hb.hello), hb.accept(ha.hello)]);
+  return Promise.all([ha.finish(ctB), hb.finish(ctA)]);
+}
+
 async function sessions(): Promise<[PeerSession, PeerSession]> {
   const { ha, hb } = await pair();
-  return Promise.all([ha.finish(hb.hello), hb.finish(ha.hello)]);
+  return exchange(ha, hb);
 }
+
+const flip = (b: Uint8Array, i = 0): Bytes => {
+  const out = new Uint8Array(b);
+  out[i] = (out[i] as number) ^ 1;
+  return out;
+};
 
 describe("session", () => {
   test("peer ids are a hash of the identity key", async () => {
     const id = await createIdentity();
     expect(id.peerId).toMatch(/^[0-9a-f]{20}$/);
-    expect(await peerIdOf(id.edPub)).toBe(id.peerId);
+    expect(await peerIdOf(id.idPub)).toBe(id.peerId);
   });
 
   test("both sides derive matching channel keys", async () => {
@@ -73,65 +85,77 @@ describe("session", () => {
     await expect(cb.decrypt(m2)).rejects.toBeInstanceOf(AeadError);
   });
 
-  test("a tampered message is rejected and does not advance the counter", async () => {
+  test("a tampered message or counter is rejected and does not advance the counter", async () => {
     const [sa, sb] = await sessions();
     const ca = await sa.channel("ctrl");
     const cb = await sb.channel("ctrl");
     const m = await ca.encrypt(utf8("payload"));
-    const bad = m.slice();
-    bad[bad.length - 1] = (bad[bad.length - 1] as number) ^ 1;
-    await expect(cb.decrypt(bad)).rejects.toBeInstanceOf(AeadError);
+    await expect(cb.decrypt(flip(m, m.length - 1))).rejects.toBeInstanceOf(AeadError);
+    await expect(cb.decrypt(flip(m, 7))).rejects.toBeInstanceOf(AeadError);
     expect(new TextDecoder().decode(await cb.decrypt(m))).toBe("payload");
   });
 
   test("a hello claiming another identity is rejected", async () => {
     const { ha, hb } = await pair();
     const mallory = await createIdentity();
-    await expect(ha.finish({ ...hb.hello, edPub: mallory.edPub })).rejects.toBeInstanceOf(
+    await expect(ha.accept({ ...hb.hello, idPub: mallory.idPub })).rejects.toBeInstanceOf(
       HandshakeError,
     );
   });
 
   test("a forged signature is rejected", async () => {
     const { ha, hb } = await pair();
-    const sig = hb.hello.sig.slice();
-    sig[0] = (sig[0] as number) ^ 1;
-    await expect(ha.finish({ ...hb.hello, sig })).rejects.toBeInstanceOf(HandshakeError);
+    await expect(ha.accept({ ...hb.hello, sig: flip(hb.hello.sig, 50) })).rejects.toBeInstanceOf(
+      HandshakeError,
+    );
   });
 
-  test("a tampered SAS commitment is rejected", async () => {
+  test("a swapped KEM key or a tampered SAS commitment is rejected", async () => {
     const { ha, hb } = await pair();
-    const commit = hb.hello.commit.slice();
-    commit[0] = (commit[0] as number) ^ 1;
-    await expect(ha.finish({ ...hb.hello, commit })).rejects.toBeInstanceOf(HandshakeError);
-    const { csig: _s, ...unsigned } = hb.hello;
-    await expect(ha.finish(unsigned)).rejects.toBeInstanceOf(HandshakeError);
+    await expect(ha.accept({ ...hb.hello, kemPub: kemKeygen().publicKey })).rejects.toBeInstanceOf(
+      HandshakeError,
+    );
+    await expect(ha.accept({ ...hb.hello, commit: flip(hb.hello.commit) })).rejects.toBeInstanceOf(
+      HandshakeError,
+    );
+  });
+
+  test("a ciphertext before the hello, or a garbled one, is rejected", async () => {
+    const { ha, hb } = await pair();
+    const ctB = await hb.accept(ha.hello);
+    await expect(ha.finish(ctB)).rejects.toBeInstanceOf(HandshakeError);
+    await ha.accept(hb.hello);
+    await expect(ha.finish(ctB.slice(0, 100))).rejects.toBeInstanceOf(HandshakeError);
+  });
+
+  test("a ciphertext from someone else gives keys that do not work", async () => {
+    const { ha, hb } = await pair();
+    const ctA = await ha.accept(hb.hello);
+    await hb.accept(ha.hello);
+    // Mallory encapsulates to A's (public) KEM key herself, in place of B's ciphertext.
+    const forged = encapsulate(ha.hello.kemPub).ciphertext;
+    const sa = await ha.finish(forged);
+    const sb = await hb.finish(ctA);
+    const msg = await (await sa.channel("ctrl")).encrypt(utf8("x"));
+    await expect((await sb.channel("ctrl")).decrypt(msg)).rejects.toBeInstanceOf(AeadError);
   });
 
   test("the revealed SAS nonce must open the commitment", async () => {
     const { ha, hb } = await pair();
-    const [sa, sb] = await Promise.all([ha.finish(hb.hello), hb.finish(ha.hello)]);
+    const [sa, sb] = await exchange(ha, hb);
     expect(await sa.reveal(randomBytes(32))).toBe(false);
     expect(await sa.reveal(sb.sas.nonce)).toBe(true);
     expect(await sa.remoteSasNonce).toEqual(sb.sas.nonce);
   });
 
-  test("a peer without a SAS commitment can still connect, but cannot reveal", async () => {
-    const { ha, hb } = await pair();
-    const { commit: _c, csig: _s, ...old } = hb.hello;
-    const sa = await ha.finish(old);
-    expect(sa.sas.remoteCommit).toBeNull();
-    expect(await sa.reveal(randomBytes(32))).toBe(false);
-  });
-
   test("mismatched DTLS fingerprints (MITM) are rejected", async () => {
     const { ha, hb } = await pair({ fpSeenByB: "sha-256 EE:EE:EE" });
-    await expect(ha.finish(hb.hello)).rejects.toBeInstanceOf(HandshakeError);
+    await expect(ha.accept(hb.hello)).rejects.toBeInstanceOf(HandshakeError);
   });
 
   test("peers in different rooms cannot talk", async () => {
     const { ha, hb } = await pair({ bindB: randomBytes(32) });
-    await expect(ha.finish(hb.hello)).rejects.toBeInstanceOf(HandshakeError);
+    await expect(ha.accept(hb.hello)).rejects.toBeInstanceOf(HandshakeError);
   });
 
   test("fingerprints are normalized", () => {

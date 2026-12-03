@@ -64,7 +64,7 @@ describe("gossip", () => {
     expect(await b.g.receive({ ...frame, body: toB64u(utf8("altered")) }, "x")).toBe(false);
     expect(await b.g.receive({ ...frame, seq: frame.seq + 1 }, "x")).toBe(false);
     // Valid signature by mallory, but claiming to be a.
-    const forged: GossipFrame = { ...frame, edPub: toB64u(mallory.edPub) };
+    const forged: GossipFrame = { ...frame, idPub: toB64u(mallory.idPub) };
     expect(await b.g.receive(forged, "x")).toBe(false);
     // A forged copy must not shadow the real frame.
     expect(await b.g.receive(frame, "x")).toBe(true);

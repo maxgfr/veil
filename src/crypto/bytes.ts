@@ -1,4 +1,8 @@
-/** Byte helpers. Everything is `Uint8Array<ArrayBuffer>` so it is a valid WebCrypto BufferSource. */
+/**
+ * Byte helpers, with no cryptography of their own (that lives in crypto/pq.ts),
+ * so the first screen can parse links without loading the room engine.
+ * Everything is `Uint8Array<ArrayBuffer>` so it is a valid BufferSource.
+ */
 export type Bytes = Uint8Array<ArrayBuffer>;
 
 const enc = new TextEncoder();
@@ -18,6 +22,7 @@ export function bytes(b: Uint8Array | ArrayBuffer): Bytes {
   return new Uint8Array(b) as Bytes;
 }
 
+/** Random bytes from the operating system's CSPRNG (ids, nonces; keys come from pqbox). */
 export function randomBytes(n: number): Bytes {
   const out = new Uint8Array(n);
   // getRandomValues is limited to 64 KiB per call.
@@ -138,8 +143,4 @@ export function readU64(b: Uint8Array, off = 0): number {
   const v = new DataView(b.buffer, b.byteOffset, b.byteLength).getBigUint64(off);
   if (v > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error("counter overflow");
   return Number(v);
-}
-
-export async function sha256(data: Uint8Array): Promise<Bytes> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes(data)));
 }

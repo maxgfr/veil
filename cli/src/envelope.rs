@@ -1,7 +1,9 @@
-//! Signaling envelopes, as in `src/signal/envelope.ts`:
-//! wire = <sender peerId> "." base64url(AES-GCM(deflate-raw(JSON))), AAD = topic || sender.
+//! Signaling envelopes (protocol v2): wire = <sender peerId> "." base64url(AEAD(sigKey,
+//! deflate-raw(JSON), aad = "veil/env/v2|" || hex(topic) || "|" || sender)), with pqbox
+//! XChaCha20-Poly1305. The JSON carries the sender's composite signing key and a signature over
+//! the other fields, so a member cannot speak for another.
 
-use crate::crypto::{b64u, from_b64u, open, random, seal, sha256};
+use crate::crypto::{b64u, decrypt, encrypt, from_b64u, random, sha256, ID_PUB_B64_LEN, PROTOCOL_VERSION, SIG_B64_LEN};
 use crate::identity::{peer_id_of, verify, Identity};
 use anyhow::{bail, Result};
 use flate2::read::DeflateDecoder;
@@ -28,17 +30,17 @@ pub struct SignalMessage {
     pub sdp: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Sender's Ed25519 identity key; its hash is `from`.
-    #[serde(rename = "edPub")]
-    pub ed_pub: String,
-    /// Ed25519 signature over the other fields: proves the sender owns `from`.
+    /// Sender's serialized pqbox signing public key; its hash is `from`.
+    #[serde(rename = "idPub")]
+    pub id_pub: String,
+    /// Composite signature over the other fields: proves the sender owns `from`.
     pub sig: String,
 }
 
 /// What the sender signs, byte for byte as `signedEnvelopeBytes` in the web app.
 pub fn signed_bytes(m: &SignalMessage) -> Vec<u8> {
     let head = format!(
-        "veil/env-sig/v1|{}|{}|{}|{}|{}|{}|",
+        "veil/env-sig/v2|{}|{}|{}|{}|{}|{}|",
         m.id,
         m.from,
         m.to.as_deref().unwrap_or(""),
@@ -56,7 +58,7 @@ pub fn is_peer_id(s: &str) -> bool {
 }
 
 fn aad(topic: &[u8], from: &str) -> Vec<u8> {
-    format!("veil/env/v1|{}|{}", hex::encode(topic), from).into_bytes()
+    format!("veil/env/v2|{}|{}", hex::encode(topic), from).into_bytes()
 }
 
 pub fn deflate(data: &[u8]) -> Vec<u8> {
@@ -90,7 +92,7 @@ pub struct Outgoing {
 pub fn seal_envelope(sig_key: &[u8; 32], topic: &[u8], signer: &Identity, out: &Outgoing, now: u64) -> String {
     let from = signer.peer_id.as_str();
     let mut msg = SignalMessage {
-        v: 1,
+        v: PROTOCOL_VERSION,
         id: new_envelope_id(),
         from: from.to_string(),
         to: out.to.clone(),
@@ -99,17 +101,17 @@ pub fn seal_envelope(sig_key: &[u8; 32], topic: &[u8], signer: &Identity, out: &
         // CRLF → LF on the wire, restored on open (lossless).
         sdp: out.sdp.as_ref().map(|s| s.replace("\r\n", "\n")),
         session: out.session.clone(),
-        ed_pub: b64u(&signer.ed_pub),
+        id_pub: b64u(&signer.id_pub),
         sig: String::new(),
     };
     msg.sig = b64u(&signer.sign(&signed_bytes(&msg)));
     let json = serde_json::to_vec(&msg).expect("serializable");
-    let sealed = seal(sig_key, &deflate(&json), &aad(topic, from));
+    let sealed = encrypt(sig_key, &deflate(&json), &aad(topic, from));
     format!("{from}.{}", b64u(&sealed))
 }
 
 fn validate(m: &SignalMessage, from: &str) -> bool {
-    m.v == 1
+    m.v == PROTOCOL_VERSION
         && m.from == from
         && m.id.len() == 16
         && m.id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
@@ -117,14 +119,14 @@ fn validate(m: &SignalMessage, from: &str) -> bool {
         && m.to.as_deref().is_none_or(is_peer_id)
         && m.sdp.as_ref().is_none_or(|s| s.len() <= 32_768)
         && m.session.as_ref().is_none_or(|s| s.len() <= 64)
-        && m.ed_pub.len() == 43
-        && m.sig.len() == 86
+        && m.id_pub.len() == ID_PUB_B64_LEN
+        && m.sig.len() == SIG_B64_LEN
 }
 
 /// The sender owns `from`: its key hashes to it and signed the message.
 fn authentic(m: &SignalMessage) -> bool {
-    let (Ok(ed_pub), Ok(sig)) = (from_b64u(&m.ed_pub), from_b64u(&m.sig)) else { return false };
-    peer_id_of(&ed_pub) == m.from && verify(&ed_pub, &sig, &signed_bytes(m))
+    let (Ok(id_pub), Ok(sig)) = (from_b64u(&m.id_pub), from_b64u(&m.sig)) else { return false };
+    peer_id_of(&id_pub) == m.from && verify(&id_pub, &sig, &signed_bytes(m))
 }
 
 /// Opens envelopes, rejecting forgeries, stale or future timestamps and replays.
@@ -150,7 +152,7 @@ impl Opener {
             return None;
         }
         let sealed = from_b64u(&wire[21..]).ok()?;
-        let plain = open(sig_key, &sealed, &aad(topic, from)).ok()?;
+        let plain = decrypt(sig_key, &sealed, &aad(topic, from)).ok()?;
         let mut msg: SignalMessage = serde_json::from_slice(&inflate(&plain, MAX_PLAINTEXT).ok()?).ok()?;
         if !validate(&msg, from) || !authentic(&msg) || now.abs_diff(msg.ts) > max_age {
             return None;
@@ -184,14 +186,26 @@ mod tests {
         let now = crate::crypto::now_ms();
         let me = Identity::generate();
         let wire = seal_envelope(&key, &topic, &me, &out, now);
+        assert!(wire.len() <= 100_000);
         let mut o = Opener::default();
         let msg = o.open(&key, &wire, &topic, MAX_AGE_MS, now).unwrap();
         assert_eq!(msg.sdp.as_deref(), Some(sdp));
+        assert_eq!((msg.v, msg.from.as_str(), msg.kind.as_str()), (2, me.peer_id.as_str(), "offer"));
         assert!(o.open(&key, &wire, &topic, MAX_AGE_MS, now).is_none(), "replay");
         let other: [u8; 32] = random();
-        assert!(Opener::default().open(&other, &wire, &topic, MAX_AGE_MS, now).is_none(), "forged");
+        assert!(Opener::default().open(&other, &wire, &topic, MAX_AGE_MS, now).is_none(), "other room key");
         assert!(Opener::default().open(&key, &wire, &other, MAX_AGE_MS, now).is_none(), "topic");
         assert!(Opener::default().open(&key, &wire, &topic, MAX_AGE_MS, now + MAX_AGE_MS + 1).is_none(), "stale");
+        // A flipped byte in the ciphertext.
+        let mut sealed = from_b64u(&wire[21..]).unwrap();
+        sealed[40] ^= 1;
+        let tampered = format!("{}.{}", me.peer_id, b64u(&sealed));
+        assert!(Opener::default().open(&key, &tampered, &topic, MAX_AGE_MS, now).is_none(), "tampered");
+    }
+
+    fn reseal(key: &[u8; 32], topic: &[u8], from: &str, msg: &SignalMessage) -> String {
+        let sealed = encrypt(key, &deflate(&serde_json::to_vec(msg).unwrap()), &aad(topic, from));
+        format!("{from}.{}", b64u(&sealed))
     }
 
     #[test]
@@ -203,17 +217,44 @@ mod tests {
         let bye = Outgoing { kind: "bye".into(), ..Default::default() };
         // Re-sign a genuine envelope's fields with another key, keeping the victim's id and key.
         let genuine = seal_envelope(&key, &topic, &victim, &bye, now);
-        let plain = open(&key, &from_b64u(&genuine[21..]).unwrap(), &aad(&topic, &victim.peer_id)).unwrap();
+        let plain = decrypt(&key, &from_b64u(&genuine[21..]).unwrap(), &aad(&topic, &victim.peer_id)).unwrap();
         let mut msg: SignalMessage = serde_json::from_slice(&inflate(&plain, MAX_PLAINTEXT).unwrap()).unwrap();
+        assert_eq!(msg.id_pub.len(), ID_PUB_B64_LEN);
+        assert_eq!(msg.sig.len(), SIG_B64_LEN);
         msg.id = new_envelope_id();
         msg.sig = b64u(&mallory.sign(&signed_bytes(&msg)));
-        let forged = seal(&key, &deflate(&serde_json::to_vec(&msg).unwrap()), &aad(&topic, &victim.peer_id));
-        let wire = format!("{}.{}", victim.peer_id, b64u(&forged));
+        let wire = reseal(&key, &topic, &victim.peer_id, &msg);
         assert!(Opener::default().open(&key, &wire, &topic, MAX_AGE_MS, now).is_none(), "wrong signature");
-        msg.ed_pub = b64u(&mallory.ed_pub);
-        let forged = seal(&key, &deflate(&serde_json::to_vec(&msg).unwrap()), &aad(&topic, &victim.peer_id));
-        let wire = format!("{}.{}", victim.peer_id, b64u(&forged));
+        msg.id_pub = b64u(&mallory.id_pub);
+        let wire = reseal(&key, &topic, &victim.peer_id, &msg);
         assert!(Opener::default().open(&key, &wire, &topic, MAX_AGE_MS, now).is_none(), "key not hashing to from");
         assert!(Opener::default().open(&key, &genuine, &topic, MAX_AGE_MS, now).is_some(), "genuine");
+    }
+
+    #[test]
+    fn version_1_envelopes_are_refused() {
+        let key: [u8; 32] = random();
+        let topic: [u8; 32] = random();
+        let now = crate::crypto::now_ms();
+        let me = Identity::generate();
+        let mut msg = SignalMessage {
+            v: 1,
+            id: new_envelope_id(),
+            from: me.peer_id.clone(),
+            to: None,
+            ts: now,
+            kind: "hello".into(),
+            sdp: None,
+            session: None,
+            id_pub: b64u(&me.id_pub),
+            sig: String::new(),
+        };
+        msg.sig = b64u(&me.sign(&signed_bytes(&msg)));
+        let wire = reseal(&key, &topic, &me.peer_id, &msg);
+        assert!(Opener::default().open(&key, &wire, &topic, MAX_AGE_MS, now).is_none());
+        msg.v = 2;
+        msg.sig = b64u(&me.sign(&signed_bytes(&msg)));
+        let wire = reseal(&key, &topic, &me.peer_id, &msg);
+        assert!(Opener::default().open(&key, &wire, &topic, MAX_AGE_MS, now).is_some());
     }
 }

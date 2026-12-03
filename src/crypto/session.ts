@@ -1,20 +1,23 @@
 /**
- * Pairwise end-to-end layer on top of DTLS.
+ * Pairwise end-to-end layer on top of DTLS, built on pqbox (suite pqbox-max).
  *
- * Every member has an ephemeral Ed25519 identity; its peerId is a hash of the
- * public key, so ids are self-certifying. When two peers connect, each sends a
- * Handshake hello over the (already DTLS-encrypted) control channel: a fresh
- * X25519 key signed with its identity, together with both DTLS fingerprints.
- * The ECDH secret is expanded with HKDF salted by the room's bindKey and bound
- * to both fingerprints, so the session only exists between the two endpoints
- * of that exact DTLS association, inside that exact room. The hello also
- * commits to a SAS nonce, revealed once the session is up (see crypto/sas.ts).
+ * Every member has an ephemeral identity: a composite ML-DSA-87 + ECDSA P-384
+ * signing key. Its peerId is a hash of the public key, so ids are
+ * self-certifying. When two peers connect, each sends a Handshake hello over
+ * the (already DTLS-encrypted) control channel: a fresh ML-KEM-1024 + ECDH
+ * P-384 public key and a commitment to its SAS nonce, signed by its identity
+ * together with both DTLS fingerprints. Each side then encapsulates a secret
+ * to the other's signed KEM key. The session secret is HKDF over both shared
+ * secrets, salted with the room's bindKey and bound to both KEM keys, both
+ * ciphertexts and both fingerprints: only the two endpoints of that exact DTLS
+ * association, inside that exact room, can compute it (each one holds the
+ * secret key for the other's ciphertext), and someone replaying a ciphertext
+ * only ends up with keys that fail on the first message.
  *
- * SecureChannel then encrypts every DataChannel message with AES-GCM using a
- * strictly increasing 64-bit counter as nonce: replays and reordering are
- * rejected.
+ * SecureChannel then encrypts every DataChannel message with pqbox's AEAD
+ * (XChaCha20-Poly1305) and a strictly increasing 64-bit counter bound as
+ * associated data: replays and reordering are rejected.
  */
-import { AeadError } from "./aead";
 import {
   type Bytes,
   bytes,
@@ -22,23 +25,37 @@ import {
   equalBytes,
   randomBytes,
   readU64,
-  sha256,
   toHex,
   u64,
   utf8,
 } from "./bytes";
-import { hkdf } from "./room";
+import {
+  AeadError,
+  decapsulate,
+  decrypt,
+  encapsulate,
+  encrypt,
+  hkdf,
+  KEM_PUBLIC_KEY_BYTES,
+  kemKeygen,
+  SIGN_PUBLIC_KEY_BYTES,
+  sha256,
+  sign,
+  signKeygen,
+  verify,
+} from "./pq";
 
 export interface Identity {
   peerId: string;
-  edPub: Bytes;
+  /** The serialized pqbox signing public key. */
+  idPub: Bytes;
   sign(data: Uint8Array): Promise<Bytes>;
 }
 
 export const PEER_ID_LENGTH = 20;
 
-export async function peerIdOf(edPub: Uint8Array): Promise<string> {
-  return toHex(await sha256(concat(utf8("veil/id/v1"), edPub))).slice(0, PEER_ID_LENGTH);
+export async function peerIdOf(idPub: Uint8Array): Promise<string> {
+  return toHex(sha256(concat(utf8("veil/id/v2"), idPub))).slice(0, PEER_ID_LENGTH);
 }
 
 export function isPeerId(s: unknown): s is string {
@@ -46,43 +63,23 @@ export function isPeerId(s: unknown): s is string {
 }
 
 export async function createIdentity(): Promise<Identity> {
-  const kp = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, [
-    "sign",
-    "verify",
-  ])) as CryptoKeyPair;
-  const edPub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
-  const peerId = await peerIdOf(edPub);
+  const { publicKey, secretKey } = signKeygen();
   return {
-    peerId,
-    edPub,
+    peerId: await peerIdOf(publicKey),
+    idPub: publicKey,
     async sign(data) {
-      return new Uint8Array(
-        await crypto.subtle.sign({ name: "Ed25519" }, kp.privateKey, bytes(data)),
-      );
+      return sign(secretKey, data);
     },
   };
 }
 
-const edKeyCache = new Map<string, Promise<CryptoKey>>();
-
-export async function verifyEd25519(
-  edPub: Uint8Array,
+/** True only for a valid composite signature by `idPub` (never throws). */
+export async function verifyIdentity(
+  idPub: Uint8Array,
   sig: Uint8Array,
   data: Uint8Array,
 ): Promise<boolean> {
-  if (edPub.length !== 32 || sig.length !== 64) return false;
-  const id = toHex(edPub);
-  let key = edKeyCache.get(id);
-  if (!key) {
-    key = crypto.subtle.importKey("raw", bytes(edPub), { name: "Ed25519" }, false, ["verify"]);
-    edKeyCache.set(id, key);
-    if (edKeyCache.size > 4096) edKeyCache.delete(edKeyCache.keys().next().value as string);
-  }
-  try {
-    return await crypto.subtle.verify({ name: "Ed25519" }, await key, bytes(sig), bytes(data));
-  } catch {
-    return false;
-  }
+  return verify(idPub, data, sig);
 }
 
 /** "sha-256 ab:cd:…" → "sha-256 AB:CD:…" (fingerprints are compared byte for byte). */
@@ -92,18 +89,17 @@ export function normalizeFingerprint(fp: string): string {
 }
 
 export interface HandshakeHello {
-  edPub: Bytes;
-  xPub: Bytes;
+  idPub: Bytes;
+  kemPub: Bytes;
+  /** SHA-256 commitment to the sender's SAS nonce. */
+  commit: Bytes;
+  /** Signature over the transcript: the room, the KEM key, the commitment and both fingerprints. */
   sig: Bytes;
-  /** SHA-256 commitment to the sender's SAS nonce (absent from peers that predate it). */
-  commit?: Bytes;
-  /** Signature over the transcript and the commitment. */
-  csig?: Bytes;
 }
 
 /** Commitment to a SAS nonce, sent in the hello before either side reveals its nonce. */
 export function sasCommit(nonce: Uint8Array): Promise<Bytes> {
-  return sha256(concat(utf8("veil/sas-commit/v1"), nonce));
+  return Promise.resolve(sha256(concat(utf8("veil/sas-commit/v2"), nonce)));
 }
 
 export interface HandshakeParams {
@@ -121,106 +117,133 @@ export class HandshakeError extends Error {
   }
 }
 
-async function transcript(
+function transcript(
   bindKey: Uint8Array,
-  xPub: Uint8Array,
+  kemPub: Uint8Array,
+  commit: Uint8Array,
   ownFp: string,
   otherFp: string,
-): Promise<Bytes> {
+): Bytes {
   return concat(
-    utf8("veil/hs/v1"),
-    await sha256(bindKey),
-    xPub,
+    utf8("veil/hs/v2"),
+    sha256(bindKey),
+    kemPub,
+    commit,
     utf8(`${normalizeFingerprint(ownFp)}|${normalizeFingerprint(otherFp)}`),
   );
 }
 
-/**
- * The commitment gets its own signature so that `sig` stays verifiable by
- * peers that predate it (they ignore the extra fields).
- */
-function commitTranscript(t: Uint8Array, commit: Uint8Array): Bytes {
-  return concat(utf8("veil/hs-commit/v1"), t, commit);
+/** One side of the key exchange, as `lo`/`hi` (smaller / larger peer id). */
+export interface SessionSide {
+  kemPub: Uint8Array;
+  /** The ciphertext this side encapsulated (to the other side's KEM key). */
+  ct: Uint8Array;
+  /** Its shared secret. */
+  ss: Uint8Array;
+  fingerprint: string;
 }
 
+/** The session secret both ends derive; the CLI computes the same bytes. */
+export function sessionSecret(bindKey: Uint8Array, lo: SessionSide, hi: SessionSide): Bytes {
+  return hkdf(
+    concat(lo.ss, hi.ss),
+    bindKey,
+    concat(
+      utf8("veil/session/v2"),
+      sha256(concat(lo.kemPub, hi.kemPub, lo.ct, hi.ct)),
+      utf8(`${normalizeFingerprint(lo.fingerprint)}|${normalizeFingerprint(hi.fingerprint)}`),
+    ),
+  );
+}
+
+/** A per-channel, per-direction key: `from` sends, `to` receives. */
+export function channelKey(secret: Uint8Array, label: string, from: string, to: string): Bytes {
+  return hkdf(secret, utf8("veil/v2"), `chan/${label}/${from}>${to}`);
+}
+
+/**
+ * The key exchange, in three steps: `start` makes our hello; `accept` checks
+ * the peer's hello and returns the ciphertext to send back; `finish` takes the
+ * peer's ciphertext and returns the session.
+ */
 export class Handshake {
+  private remote: { hello: HandshakeHello; ct: Bytes; ss: Bytes } | null = null;
+
   private constructor(
     private readonly p: HandshakeParams,
-    private readonly xPriv: CryptoKey,
+    private readonly kemSecret: Bytes,
     private readonly sasNonce: Bytes,
-    readonly hello: Required<HandshakeHello>,
+    readonly hello: HandshakeHello,
   ) {}
 
   static async start(p: HandshakeParams): Promise<Handshake> {
-    const kp = (await crypto.subtle.generateKey({ name: "X25519" }, true, [
-      "deriveBits",
-    ])) as CryptoKeyPair;
-    const xPub = new Uint8Array(await crypto.subtle.exportKey("raw", kp.publicKey));
-    const t = await transcript(p.bindKey, xPub, p.localFp, p.remoteFp);
+    const kem = kemKeygen();
     const sasNonce = randomBytes(32);
     const commit = await sasCommit(sasNonce);
-    const [sig, csig] = await Promise.all([
-      p.identity.sign(t),
-      p.identity.sign(commitTranscript(t, commit)),
-    ]);
-    return new Handshake(p, kp.privateKey, sasNonce, {
-      edPub: p.identity.edPub,
-      xPub,
-      sig,
+    const sig = await p.identity.sign(
+      transcript(p.bindKey, kem.publicKey, commit, p.localFp, p.remoteFp),
+    );
+    return new Handshake(p, kem.secretKey, sasNonce, {
+      idPub: p.identity.idPub,
+      kemPub: kem.publicKey,
       commit,
-      csig,
+      sig,
     });
   }
 
-  async finish(remote: HandshakeHello): Promise<PeerSession> {
-    const { identity, remotePeerId, localFp, remoteFp, bindKey } = this.p;
-    if (remote.xPub.length !== 32) throw new HandshakeError("bad key");
-    if ((await peerIdOf(remote.edPub)) !== remotePeerId)
+  /** Verifies the peer's hello; returns the KEM ciphertext to send it. */
+  async accept(remote: HandshakeHello): Promise<Bytes> {
+    if (this.remote) throw new HandshakeError("hello repeated");
+    const { remotePeerId, localFp, remoteFp, bindKey } = this.p;
+    if (remote.idPub.length !== SIGN_PUBLIC_KEY_BYTES) throw new HandshakeError("bad identity");
+    if (remote.kemPub.length !== KEM_PUBLIC_KEY_BYTES) throw new HandshakeError("bad key");
+    if (remote.commit.length !== 32) throw new HandshakeError("bad commit");
+    if ((await peerIdOf(remote.idPub)) !== remotePeerId)
       throw new HandshakeError("identity mismatch");
-    const t = await transcript(bindKey, remote.xPub, remoteFp, localFp);
-    if (!(await verifyEd25519(remote.edPub, remote.sig, t)))
+    const t = transcript(bindKey, remote.kemPub, remote.commit, remoteFp, localFp);
+    if (!(await verifyIdentity(remote.idPub, remote.sig, t)))
       throw new HandshakeError("bad signature");
-    let remoteCommit: Bytes | null = null;
-    if (remote.commit || remote.csig) {
-      if (remote.commit?.length !== 32 || !remote.csig) throw new HandshakeError("bad commit");
-      if (!(await verifyEd25519(remote.edPub, remote.csig, commitTranscript(t, remote.commit))))
-        throw new HandshakeError("bad signature");
-      remoteCommit = remote.commit;
-    }
-
-    const theirX = await crypto.subtle.importKey(
-      "raw",
-      bytes(remote.xPub),
-      { name: "X25519" },
-      false,
-      [],
-    );
-    let shared: Bytes;
+    let enc: { ciphertext: Bytes; sharedSecret: Bytes };
     try {
-      shared = new Uint8Array(
-        await crypto.subtle.deriveBits({ name: "X25519", public: theirX }, this.xPriv, 256),
-      );
+      enc = encapsulate(remote.kemPub);
     } catch {
       throw new HandshakeError("bad key");
     }
-    if (shared.every((b) => b === 0)) throw new HandshakeError("bad key");
+    this.remote = { hello: remote, ct: enc.ciphertext, ss: enc.sharedSecret };
+    return enc.ciphertext;
+  }
 
+  /** Takes the peer's KEM ciphertext (sent after its hello) and opens the session. */
+  async finish(remoteCt: Uint8Array): Promise<PeerSession> {
+    const r = this.remote;
+    if (!r) throw new HandshakeError("ciphertext before hello");
+    const { identity, remotePeerId, localFp, remoteFp, bindKey } = this.p;
+    let ssIn: Bytes;
+    try {
+      ssIn = decapsulate(this.kemSecret, remoteCt);
+    } catch {
+      throw new HandshakeError("bad ciphertext");
+    }
+    // Ours is the ciphertext we sent (to their key); theirs is the one they sent (to ours).
+    const mine: SessionSide = {
+      kemPub: this.hello.kemPub,
+      ct: r.ct,
+      ss: r.ss,
+      fingerprint: localFp,
+    };
+    const theirs: SessionSide = {
+      kemPub: r.hello.kemPub,
+      ct: bytes(remoteCt),
+      ss: ssIn,
+      fingerprint: remoteFp,
+    };
     const meLow = identity.peerId < remotePeerId;
-    const [loX, hiX] = meLow ? [this.hello.xPub, remote.xPub] : [remote.xPub, this.hello.xPub];
-    const [loFp, hiFp] = meLow ? [localFp, remoteFp] : [remoteFp, localFp];
-    const secret = await hkdf(
-      shared,
-      bindKey,
-      concat(
-        utf8("veil/session/v1"),
-        loX,
-        hiX,
-        utf8(`${normalizeFingerprint(loFp)}|${normalizeFingerprint(hiFp)}`),
-      ),
-    );
-    return new PeerSession(secret, identity, remotePeerId, remote.edPub, localFp, remoteFp, {
+    const secret = meLow
+      ? sessionSecret(bindKey, mine, theirs)
+      : sessionSecret(bindKey, theirs, mine);
+    return new PeerSession(secret, identity, remotePeerId, r.hello.idPub, localFp, remoteFp, {
       nonce: this.sasNonce,
-      remoteCommit,
+      remoteCommit: r.hello.commit,
     });
   }
 }
@@ -236,79 +259,54 @@ export class PeerSession {
     private readonly secret: Bytes,
     readonly identity: Identity,
     readonly remotePeerId: string,
-    readonly remoteEdPub: Bytes,
+    readonly remoteIdPub: Bytes,
     readonly localFp: string,
     readonly remoteFp: string,
-    /**
-     * Our SAS nonce, revealed once the session is up (so after the peer
-     * committed to theirs), and the peer's commitment: null for a peer that
-     * predates the commitment, whose emojis would prove nothing.
-     */
-    readonly sas: { nonce: Bytes; remoteCommit: Bytes | null },
+    /** Our SAS nonce, revealed once the session is up (so after the peer committed to theirs), and the peer's commitment. */
+    readonly sas: { nonce: Bytes; remoteCommit: Bytes },
   ) {}
 
   /** Checks a revealed nonce against the peer's commitment; false means it does not match. */
   async reveal(nonce: Uint8Array): Promise<boolean> {
-    const commit = this.sas.remoteCommit;
-    if (!commit || nonce.length !== 32 || !equalBytes(await sasCommit(nonce), commit)) return false;
+    if (nonce.length !== 32 || !equalBytes(await sasCommit(nonce), this.sas.remoteCommit))
+      return false;
     this.resolveNonce(bytes(nonce));
     return true;
-  }
-
-  private key(label: string, from: string, to: string): Promise<CryptoKey> {
-    return hkdf(this.secret, utf8("veil/v1"), `chan/${label}/${from}>${to}`).then((raw) =>
-      crypto.subtle.importKey("raw", raw, { name: "AES-GCM" }, false, ["encrypt", "decrypt"]),
-    );
   }
 
   /** One SecureChannel per DataChannel label, with its own keys and counters. */
   async channel(label: string): Promise<SecureChannel> {
     const me = this.identity.peerId;
     const them = this.remotePeerId;
-    const [send, recv] = await Promise.all([this.key(label, me, them), this.key(label, them, me)]);
-    return new SecureChannel(send, recv);
+    return new SecureChannel(
+      channelKey(this.secret, label, me, them),
+      channelKey(this.secret, label, them, me),
+    );
   }
 }
 
-/** Counter-mode AEAD channel: msg = counter(8) || AES-GCM(ct, nonce = 0^4 || counter, aad = counter). */
+/** Counter AEAD channel: msg = counter(8) || pqbox AEAD(plaintext, aad = counter). */
 export class SecureChannel {
   private sendCounter = 0;
   private recvCounter = -1;
 
   constructor(
-    private readonly sendKey: CryptoKey,
-    private readonly recvKey: CryptoKey,
+    private readonly sendKey: Bytes,
+    private readonly recvKey: Bytes,
   ) {}
 
   async encrypt(plaintext: Uint8Array): Promise<Bytes> {
     const ctr = u64(this.sendCounter++);
-    const iv = concat(new Uint8Array(4), ctr);
-    const ct = await crypto.subtle.encrypt(
-      { name: "AES-GCM", iv, additionalData: ctr },
-      this.sendKey,
-      bytes(plaintext),
-    );
-    return concat(ctr, new Uint8Array(ct));
+    return concat(ctr, encrypt(this.sendKey, plaintext, ctr));
   }
 
   async decrypt(msg: Uint8Array): Promise<Bytes> {
-    if (msg.length < 8 + 16) throw new AeadError();
-    const ctrBytes = bytes(msg.slice(0, 8));
-    const n = readU64(ctrBytes);
+    if (msg.length < 8) throw new AeadError();
+    const ctr = msg.subarray(0, 8);
+    const n = readU64(ctr);
     if (n <= this.recvCounter) throw new AeadError();
-    let pt: ArrayBuffer;
-    try {
-      pt = await crypto.subtle.decrypt(
-        { name: "AES-GCM", iv: concat(new Uint8Array(4), ctrBytes), additionalData: ctrBytes },
-        this.recvKey,
-        bytes(msg.slice(8)),
-      );
-    } catch {
-      throw new AeadError();
-    }
-    // Re-check after the await: a concurrent call may have advanced the counter.
-    if (n <= this.recvCounter) throw new AeadError();
+    const pt = decrypt(this.recvKey, msg.subarray(8), ctr);
     this.recvCounter = n;
-    return new Uint8Array(pt);
+    return pt;
   }
 }

@@ -9,7 +9,8 @@
  * pick its keys after seeing both sides' and search for two identities whose
  * 24-bit SAS collide; with it, each attempt has a 1 in 2^24 chance.
  */
-import { bytes, concat, utf8 } from "./bytes";
+import { concat, utf8 } from "./bytes";
+import { hmac } from "./pq";
 import { normalizeFingerprint } from "./session";
 
 /** Matrix's SAS emoji table: 64 symbols picked to be easy to tell apart and to say aloud. */
@@ -82,7 +83,8 @@ export const SAS_EMOJIS: readonly (readonly [string, string])[] = [
 
 export interface SasParty {
   peerId: string;
-  edPub: Uint8Array;
+  /** The party's identity key (pqbox signing public key). */
+  idPub: Uint8Array;
   fingerprint: string;
   /** The party's SAS nonce, committed to in its handshake hello before the other one was revealed. */
   nonce: Uint8Array;
@@ -96,21 +98,14 @@ export interface Sas {
 export async function computeSas(sasSalt: Uint8Array, a: SasParty, b: SasParty): Promise<Sas> {
   const [lo, hi] = a.peerId < b.peerId ? [a, b] : [b, a];
   const msg = concat(
-    utf8("veil/sas/v2"),
-    lo.edPub,
-    hi.edPub,
+    utf8("veil/sas/v3"),
+    lo.idPub,
+    hi.idPub,
     utf8(`${normalizeFingerprint(lo.fingerprint)}|${normalizeFingerprint(hi.fingerprint)}`),
     lo.nonce,
     hi.nonce,
   );
-  const key = await crypto.subtle.importKey(
-    "raw",
-    bytes(sasSalt),
-    { name: "HMAC", hash: "SHA-256" },
-    false,
-    ["sign"],
-  );
-  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, msg));
+  const mac = hmac(sasSalt, msg);
   const bits = ((mac[0] as number) << 16) | ((mac[1] as number) << 8) | (mac[2] as number);
   const idx = [18, 12, 6, 0].map((shift) => (bits >> shift) & 63);
   const picks = idx.map((i) => SAS_EMOJIS[i] as readonly [string, string]);

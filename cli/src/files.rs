@@ -1,20 +1,20 @@
-//! File transfer, wire-compatible with `src/features/files.ts`: 63 KiB chunks
-//! over the encrypted `file` channel, SHA-256 per chunk and for the whole
-//! file, a window of unacknowledged chunks, and resume from the last chunk
-//! written.
+//! File transfer, wire-compatible with the web app: 63 KiB chunks over the
+//! encrypted `file` channel, SHA-256 (pqbox) per chunk and for the whole file,
+//! a window of unacknowledged chunks, and resume from the last chunk written.
 
 use crate::crypto::{b64u, random, sha256};
 use crate::peer::Frame;
 use crate::room::RoomHandle;
 use anyhow::{bail, Result};
+use pqbox::hash::{Algorithm, Hasher};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
+/// 63 KiB: a chunk frame (tag, id, index, hash, data) plus the SecureChannel's 54 bytes stays under 64 KiB.
 pub const CHUNK_SIZE: u64 = 63 * 1024;
 pub const WINDOW: u64 = 64;
 const ACK_EVERY: u64 = 8;
@@ -102,7 +102,7 @@ impl OutgoingFile {
             bail!("{} is not a file", path.display());
         }
         let mut f = File::open(path)?;
-        let mut hasher = Sha256::new();
+        let mut hasher = Hasher::new(Algorithm::Sha256);
         let mut buf = vec![0u8; 1 << 20];
         loop {
             let n = f.read(&mut buf)?;
@@ -221,7 +221,7 @@ pub struct IncomingFile {
     pub size: u64,
     pub path: PathBuf,
     out: Option<File>,
-    hasher: Sha256,
+    hasher: Hasher,
     pub next: u64,
     pub received: u64,
 }
@@ -247,7 +247,7 @@ impl IncomingFile {
             size,
             path,
             out: Some(out),
-            hasher: Sha256::new(),
+            hasher: Hasher::new(Algorithm::Sha256),
             next: 0,
             received: 0,
         })
@@ -280,7 +280,7 @@ impl IncomingFile {
         self.hasher.update(data);
         self.next += 1;
         self.received += data.len() as u64;
-        if self.next % ACK_EVERY == 0 || self.next == self.total() {
+        if self.next.is_multiple_of(ACK_EVERY) || self.next == self.total() {
             room.send_file(&self.from, Frame::Json(json!({"t": "ack", "id": self.id, "upto": self.next})));
         }
         Some(ReceiveUpdate::Progress { bytes: self.received, size: self.size })
@@ -299,7 +299,7 @@ impl IncomingFile {
         if chunks == 0 {
             room.send_file(&self.from, Frame::Json(json!({"t": "ack", "id": self.id, "upto": 0})));
         }
-        let actual = hex::encode(std::mem::take(&mut self.hasher).finalize());
+        let actual = hex::encode(std::mem::replace(&mut self.hasher, Hasher::new(Algorithm::Sha256)).finalize());
         if actual != digest {
             drop(out);
             let _ = std::fs::remove_file(&self.path);
@@ -366,6 +366,27 @@ mod tests {
         assert_eq!(sanitize_name(".bashrc"), "bashrc");
         assert_eq!(sanitize_name("a\u{0}b\nc.txt"), "abc.txt");
         assert_eq!(sanitize_name("///"), "file");
+    }
+
+    #[test]
+    fn a_full_chunk_fits_in_one_datachannel_message() {
+        // A file id (16 characters) and a full chunk, framed and encrypted.
+        let data = vec![0u8; CHUNK_SIZE as usize];
+        let frame = Frame::Binary(encode_chunk(&"x".repeat(16), u32::MAX, &data)).encode();
+        assert_eq!(frame.len() + crate::peer::CHANNEL_OVERHEAD, 64_620);
+        let mut chan = crate::peer::SecureChannel::new(&[1u8; 32], &[2u8; 32]);
+        assert!(chan.encrypt(&frame).len() <= crate::peer::MAX_MESSAGE);
+    }
+
+    #[test]
+    fn whole_file_digest_is_sha256() {
+        let dir = std::env::temp_dir().join(format!("veil-digest-{}", b64u(&random::<6>())));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("abc.txt");
+        std::fs::write(&path, b"abc").unwrap();
+        let f = OutgoingFile::open(&path).unwrap();
+        assert_eq!(f.sha256, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

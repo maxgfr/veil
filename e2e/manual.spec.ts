@@ -13,14 +13,14 @@ test("manual mode connects two members with codes only, no relay", async ({ brow
   await a.page.getByTestId("manual-tab").click();
   await a.page.getByTestId("manual-create").click();
   const offer = await a.page.getByTestId("manual-offer").inputValue({ timeout: 15_000 });
-  expect(offer.startsWith("veil1:")).toBe(true);
+  expect(offer.startsWith("veil2:")).toBe(true);
 
   await b.page.getByTestId("invite").click();
   await b.page.getByTestId("manual-tab").click();
   await b.page.getByTestId("manual-input").fill(offer);
   await b.page.getByTestId("manual-submit").click();
   const answer = await b.page.getByTestId("manual-answer").inputValue({ timeout: 15_000 });
-  expect(answer.startsWith("veil1:")).toBe(true);
+  expect(answer.startsWith("veil2:")).toBe(true);
 
   await a.page.getByTestId("manual-input").fill(answer);
   await a.page.getByTestId("manual-submit").click();

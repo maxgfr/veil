@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { FakePC } from "../../test/fake-rtc";
 import { MemoryBus } from "../../test/memory-transport";
-import { deriveRoomSecrets, newRoomKey, type RoomSecrets } from "../crypto/room";
+import { newRoomKey } from "../crypto/room";
+import { deriveRoomSecrets, type RoomSecrets } from "../crypto/secrets";
 import type { Outgoing } from "../signal/envelope";
 import type { SignalMessage, TransportName, TransportStatus } from "../signal/types";
 import type { AppMessage } from "./protocol";
@@ -94,7 +95,7 @@ async function bare(start = false) {
   if (start) await room.start();
   const offer = (from: string, session: string, sdp: string) =>
     inner.onSignal(
-      { v: 1, id: "id", from, ts: Date.now(), kind: "offer", sdp, session, edPub: "", sig: "" },
+      { v: 2, id: "id", from, ts: Date.now(), kind: "offer", sdp, session, idPub: "", sig: "" },
       "nostr",
     );
   const answers = () => sent.filter((o) => o.kind === "answer");
@@ -135,7 +136,7 @@ describe("room", () => {
     );
     // Each side waits for the other's revealed nonce before showing anything.
     const [sa, sb] = await Promise.all([a.room.sas(b.room.peerId), b.room.sas(a.room.peerId)]);
-    if (!sa || sa === "outdated") throw new Error(`no SAS: ${sa}`);
+    if (!sa) throw new Error("no SAS");
     expect(sa.emojis.length).toBe(4);
     expect(sb).toEqual(sa);
   }, 30_000);
@@ -144,11 +145,12 @@ describe("room", () => {
     const bus = new MemoryBus();
     const secrets = await deriveRoomSecrets(newRoomKey());
     const nodes: Node[] = [];
+    // One at a time, each joining an established mesh: only the members closest
+    // to a newcomer answer its hello, so the mesh stays sparse.
     for (const nick of ["n0", "n1", "n2", "n3", "n4", "n5"]) {
       nodes.push(await node(bus, secrets, nick, 2));
-      await wait(30);
+      await until(() => nodes.every((n) => n.room.members.size === nodes.length - 1), 15_000);
     }
-    await until(() => nodes.every((n) => n.room.members.size === nodes.length - 1), 15_000);
     // Send from the least-connected member, so some recipients are only reachable through relays.
     const sender = [...nodes].sort(
       (x, y) => x.room.readyIds().length - y.room.readyIds().length,

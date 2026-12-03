@@ -29,7 +29,20 @@ Terminal users get the same protocol with the [`veil` CLI](#cli).
 | Rooms | No participant cap: a partial mesh (about 6 links each) relays data; video goes to the most recent speakers when a device's uplink runs out. |
 | Verify | Compare 4 emojis with someone to rule out any interception, even by someone holding the link. |
 
-The cryptography and its limits are described in [SECURITY.md](SECURITY.md).
+### Cryptography
+
+Veil's own encryption layer, in the browser and in the CLI, comes from
+[pqbox](https://github.com/maxgfr/pqbox) and its default `pqbox-max` suite, a
+hybrid of post-quantum and classical algorithms (both must be broken to break it):
+
+- key exchange and sealed keys: ML-KEM-1024 combined with ECDH P-384;
+- signatures (member identities, signaling, group messages): ML-DSA-87 combined with ECDSA P-384;
+- encryption: XChaCha20-Poly1305; key derivation: HKDF-SHA-256; verification emojis: HMAC-SHA-256;
+- room passphrase: Argon2id (64 MiB, 3 passes).
+
+Underneath, WebRTC's DTLS and the relays' TLS are classical, and Nostr requires its own
+secp256k1 signatures on the (already sealed) signaling messages. The cryptography, what
+stays classical and the limits are described in [SECURITY.md](SECURITY.md).
 
 ### Connectivity
 
@@ -53,7 +66,7 @@ veil new [--files]                    # just print a fresh room link
 
 `veil send` shares a files-room link, so people opening it in a browser land on the
 Files view, without any camera or microphone prompt. Files go straight to whoever accepts them, verified by SHA-256, with the same
-encryption as the browser. Useful options: `--passphrase` (or
+post-quantum encryption as the browser. Useful options: `--passphrase` (or
 `VEIL_PASSPHRASE`), `--yes` to accept without asking, `--once` to exit after one
 transfer, `--relay`/`--tracker`/`--stun`/`--turn` to choose the network. Prebuilt
 binaries for macOS and Linux are on the
@@ -78,7 +91,7 @@ The dev server and the end-to-end tests use a local Nostr relay and WebTorrent
 tracker (`test/`), so they never touch the public network.
 
 ```
-src/crypto     room keys, AEAD, pairwise sessions, sender keys, SAS
+src/crypto     room keys, pqbox adapter, pairwise sessions, sender keys, SAS
 src/signal     sealed envelopes, Nostr, WebTorrent, manual codes
 src/mesh       peer connections, gossip, roster, key rotation
 src/features   chat, files, media (+ src/workers/e2ee-worker.ts)
@@ -86,8 +99,9 @@ src/ui         Preact screens and components
 cli/           the Rust CLI (same protocol)
 ```
 
-The initial JavaScript is about 18 KB gzip; the room engine, the QR scanner and
-the media worker load on demand. The page ships a strict Content Security
+The initial JavaScript is about 26 KB gzip; the room engine and the media worker
+(each about 300 KB gzip, most of it pqbox's WebAssembly) and the QR scanner load
+on demand. The page ships a strict Content Security
 Policy with Trusted Types, and has no third-party scripts, fonts or analytics.
 
 ## License

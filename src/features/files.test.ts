@@ -123,7 +123,8 @@ describe("files", () => {
 
   test("resumes from the last written chunk after the link drops", async () => {
     const { a, b, link, A } = setup();
-    const data = randomBytes(40 * CHUNK_SIZE + 10);
+    // Big enough that the link drops mid-transfer even with fast, synchronous hashing.
+    const data = randomBytes(300 * CHUNK_SIZE + 10);
     const out = await a.offer(new Blob([data]), "big.bin");
     const s = testSink();
     b.accept(out.id, s.sink);

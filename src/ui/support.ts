@@ -1,11 +1,12 @@
 /**
- * Can this browser open a room? Rooms need WebCrypto Ed25519 and X25519,
- * WebRTC and raw-deflate streams. iOS 16 and older (and every in-app browser
- * built on it) lack some of them, and would otherwise fail with a vague error.
+ * Can this browser open a room? Rooms need WebAssembly (pqbox, the
+ * cryptography), WebRTC and raw-deflate streams. iOS 16 and older (and every
+ * in-app browser built on it) lack some of them, and Lockdown Mode turns
+ * WebAssembly off: they would otherwise fail with a vague error.
  */
 
 export const INSECURE_CONTEXT =
-  "This page was opened over plain http://, so the browser disables encryption. Open it over https:// or on localhost.";
+  "This page was opened over plain http://, so the browser turns off what Veil needs (secure storage, camera and microphone). Open it over https:// or on localhost.";
 
 export const UNSUPPORTED =
   "This browser can't open Veil rooms (it needs iOS 17+ or a recent Chrome, Firefox or Safari). If you opened the link inside an app, open it in your browser instead.";
@@ -25,8 +26,9 @@ export async function probeSupport(): Promise<string | null> {
   try {
     if (typeof globalThis.RTCPeerConnection !== "function") return UNSUPPORTED;
     new CompressionStream("deflate-raw");
-    await crypto.subtle.generateKey({ name: "Ed25519" }, false, ["sign", "verify"]);
-    await crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]);
+    // The smallest valid module: "\0asm", version 1.
+    if (!WebAssembly.validate(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])))
+      return UNSUPPORTED;
     return null;
   } catch {
     return UNSUPPORTED;

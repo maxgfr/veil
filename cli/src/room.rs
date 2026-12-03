@@ -1,13 +1,17 @@
-//! A room member, as in `src/mesh/room.ts`: roster from signed presence
-//! gossip, bootstrap through sealed signaling envelopes, mesh-routed offers,
-//! sender-key encrypted application messages, key rotation on departure.
+//! A room member (protocol v2): roster from signed presence gossip, bootstrap
+//! through sealed signaling envelopes, mesh-routed offers/answers sealed to the
+//! target's static KEM key, sender-key encrypted application messages, key
+//! rotation on departure. Gossip frames carry composite (ML-DSA-87 + ECDSA
+//! P-384) signatures.
 //!
 //! Everything runs in one task; the app talks to it through `RoomCmd` and
 //! receives `RoomEvent`s.
 
-use crate::crypto::{b64u, compute_sas, from_b64u, now_ms, open, random, seal, RoomSecrets, SasParty};
+use crate::crypto::{
+    b64u, compute_sas, from_b64u, now_ms, random, RoomSecrets, SasParty, ID_PUB_B64_LEN, PROTOCOL_VERSION, SIG_B64_LEN,
+};
 use crate::envelope::{Outgoing, SignalMessage};
-use crate::identity::{peer_id_of, verify, Decrypted, Identity, SenderKeys, StaticKey};
+use crate::identity::{open_routed, peer_id_of, seal_routed, verify, Decrypted, Identity, SenderKeys, StaticKey};
 use crate::peer::{self, Frame, PeerCmd, PeerEvent, PeerOptions, CHAT, CTRL, FILE};
 use crate::signal::{SignalConfig, Signaling};
 use serde_json::{json, Value};
@@ -21,14 +25,16 @@ const PRESENCE_EVERY: Duration = Duration::from_secs(10);
 const MEMBER_TIMEOUT: Duration = Duration::from_secs(35);
 const MAX_SKEW_MS: u64 = 5 * 60_000;
 const TTL: u64 = 10;
+/// A ctrl roster message is split so that its JSON stays within this size.
+pub const ROSTER_MAX_BYTES: usize = 48 * 1024;
 
-/// `Sas` carries the emojis to compare with a linked member, or None when it predates the SAS commitment.
+/// `Sas` carries the emojis to compare with a linked member.
 #[derive(Debug)]
 pub enum RoomEvent {
     MemberJoined { peer_id: String, nick: String },
     MemberLeft { nick: String },
     LinkUp { peer_id: String },
-    Sas { peer_id: String, sas: Option<String> },
+    Sas { peer_id: String, sas: String },
     LinkDown { peer_id: String },
     App { author: String, msg: Value },
     File { peer_id: String, frame: Frame },
@@ -88,7 +94,8 @@ struct Slot {
 
 struct Member {
     nick: String,
-    x_pub: Vec<u8>,
+    /// The member's static session KEM public key (serialized), from its presence.
+    kem_pub: Vec<u8>,
     last_seen: Instant,
 }
 
@@ -171,6 +178,82 @@ fn hex_val(c: u8) -> u8 {
 /// collide: an answerer for another session is one the other side gave up on, so it is replaced.
 fn yields_to(slot: &Slot, me: &str, from: &str) -> bool {
     !slot.ready && slot.initiator && me > from
+}
+
+/// Splits roster frames over ctrl messages whose JSON stays within [`ROSTER_MAX_BYTES`]
+/// (a frame too large for that still goes, alone).
+pub fn roster_messages(frames: &[Value]) -> Vec<Value> {
+    let empty = json!({"t": "roster", "frames": []}).to_string().len();
+    let mut out = Vec::new();
+    let mut batch: Vec<Value> = Vec::new();
+    let mut size = empty;
+    for f in frames {
+        let len = f.to_string().len();
+        if !batch.is_empty() && size + 1 + len > ROSTER_MAX_BYTES {
+            out.push(json!({"t": "roster", "frames": std::mem::take(&mut batch)}));
+            size = empty;
+        }
+        size += len + usize::from(!batch.is_empty());
+        batch.push(f.clone());
+    }
+    if !batch.is_empty() {
+        out.push(json!({"t": "roster", "frames": batch}));
+    }
+    out
+}
+
+/// What the author signs: "veil/g/v2|{author}|{kind}|{seq}|{ts}|" || body.
+fn gossip_signed_bytes(author: &str, kind: &str, seq: u64, ts: u64, body: &[u8]) -> Vec<u8> {
+    let mut b = format!("veil/g/v2|{author}|{kind}|{seq}|{ts}|").into_bytes();
+    b.extend_from_slice(body);
+    b
+}
+
+/// {"t":"g","v":2,author,idPub,kind,seq,ts,ttl,body,sig}, signed by `id`.
+pub fn gossip_frame(id: &Identity, kind: &str, seq: u64, ts: u64, body: &[u8]) -> Value {
+    let sig = id.sign(&gossip_signed_bytes(&id.peer_id, kind, seq, ts, body));
+    json!({"t": "g", "v": PROTOCOL_VERSION, "author": id.peer_id, "idPub": b64u(&id.id_pub), "kind": kind,
+        "seq": seq, "ts": ts, "ttl": TTL, "body": b64u(body), "sig": b64u(&sig)})
+}
+
+/// A gossip frame whose signature checked out.
+#[derive(Debug)]
+pub struct Gossip {
+    pub author: String,
+    pub kind: String,
+    pub ts: u64,
+    pub ttl: u64,
+    pub body: Vec<u8>,
+}
+
+/// Checks a gossip frame as received: shape, version, sizes, clock skew, TTL, that the
+/// author's key hashes to its id and that it signed the frame.
+pub fn verify_gossip(f: &Value, now: u64) -> Option<Gossip> {
+    let (Some(author), Some(id_pub), Some(kind), Some(seq), Some(ts), Some(ttl), Some(body), Some(sig)) = (
+        f["author"].as_str(),
+        f["idPub"].as_str(),
+        f["kind"].as_str(),
+        f["seq"].as_u64(),
+        f["ts"].as_u64(),
+        f["ttl"].as_u64(),
+        f["body"].as_str(),
+        f["sig"].as_str(),
+    ) else {
+        return None;
+    };
+    if f["t"] != "g" || f["v"] != PROTOCOL_VERSION || id_pub.len() != ID_PUB_B64_LEN || sig.len() != SIG_B64_LEN {
+        return None;
+    }
+    if now.abs_diff(ts) > MAX_SKEW_MS || ttl > 32 {
+        return None;
+    }
+    let (Ok(id_pub), Ok(body), Ok(sig)) = (from_b64u(id_pub), from_b64u(body), from_b64u(sig)) else {
+        return None;
+    };
+    if peer_id_of(&id_pub) != author || !verify(&id_pub, &sig, &gossip_signed_bytes(author, kind, seq, ts, &body)) {
+        return None;
+    }
+    Some(Gossip { author: author.to_string(), kind: kind.to_string(), ts, ttl, body })
 }
 
 impl Room {
@@ -349,14 +432,12 @@ impl Room {
         }
     }
 
+    /// An offer/answer for a member we have no link with, sealed to its static KEM key and gossiped.
     fn send_routed(&mut self, to: &str, kind: &str, sdp: &str, session: &str) {
         let Some(m) = self.members.get(to) else { return };
-        let Ok(key) = self.statik.pair_key(&self.id.peer_id, to, &m.x_pub, &self.secrets.bind_key, "sig") else {
-            return;
-        };
         let msg = json!({"kind": kind, "sdp": sdp, "session": session}).to_string();
-        let ct = seal(&key, msg.as_bytes(), format!("veil/sig/v1|{}|{to}", self.id.peer_id).as_bytes());
-        let body = json!({"to": to, "xPub": b64u(&self.statik.public), "ct": b64u(&ct)});
+        let Ok(ct) = seal_routed(&m.kem_pub, &self.id.peer_id, to, msg.as_bytes()) else { return };
+        let body = json!({"to": to, "ct": b64u(&ct)});
         self.publish("sig", body.to_string().as_bytes(), None);
     }
 
@@ -364,10 +445,8 @@ impl Room {
         if body["to"].as_str() != Some(self.id.peer_id.as_str()) {
             return;
         }
-        let (Some(x), Some(ct)) = (body["xPub"].as_str(), body["ct"].as_str()) else { return };
-        let (Ok(x), Ok(ct)) = (from_b64u(x), from_b64u(ct)) else { return };
-        let Ok(key) = self.statik.pair_key(&self.id.peer_id, author, &x, &self.secrets.bind_key, "sig") else { return };
-        let Ok(plain) = open(&key, &ct, format!("veil/sig/v1|{author}|{}", self.id.peer_id).as_bytes()) else { return };
+        let Some(Ok(ct)) = body["ct"].as_str().map(from_b64u) else { return };
+        let Some(plain) = open_routed(&self.statik, author, &self.id.peer_id, &ct) else { return };
         let Ok(msg) = serde_json::from_slice::<Value>(&plain) else { return };
         let (Some(kind), Some(sdp), Some(session)) =
             (msg["kind"].as_str(), msg["sdp"].as_str(), msg["session"].as_str())
@@ -401,7 +480,7 @@ impl Room {
         let Some(id) = self.keys_by_slot.get(&key).cloned() else { return };
         match ev {
             PeerEvent::Signal { kind, sdp } => self.route_signal(&id, kind, sdp),
-            PeerEvent::Connected { outdated } => {
+            PeerEvent::Connected => {
                 if let Some(s) = self.peers.get_mut(&id) {
                     s.ready = true;
                 }
@@ -411,32 +490,28 @@ impl Room {
                     frames.push(p.clone());
                 }
                 if let Some(s) = self.peers.get(&id) {
-                    let _ = s.tx.send(PeerCmd::Send {
-                        channel: CTRL,
-                        frame: Frame::Json(json!({"t": "roster", "frames": frames})),
-                    });
+                    for msg in roster_messages(&frames) {
+                        let _ = s.tx.send(PeerCmd::Send { channel: CTRL, frame: Frame::Json(msg) });
+                    }
                 }
                 self.publish_presence();
                 if self.members.contains_key(&id) {
                     self.send_key_to(&id);
                 }
-                self.emit(RoomEvent::LinkUp { peer_id: id.clone() });
-                if outdated {
-                    self.emit(RoomEvent::Sas { peer_id: id, sas: None });
-                }
+                self.emit(RoomEvent::LinkUp { peer_id: id });
             }
-            PeerEvent::Sas { remote_ed_pub, local_fp, remote_fp, local_nonce, remote_nonce } => {
+            PeerEvent::Sas { remote_id_pub, local_fp, remote_fp, local_nonce, remote_nonce } => {
                 let me = SasParty {
                     peer_id: &self.id.peer_id,
-                    ed_pub: &self.id.ed_pub,
+                    id_pub: &self.id.id_pub,
                     fingerprint: &local_fp,
                     nonce: &local_nonce,
                 };
                 let them =
-                    SasParty { peer_id: &id, ed_pub: &remote_ed_pub, fingerprint: &remote_fp, nonce: &remote_nonce };
+                    SasParty { peer_id: &id, id_pub: &remote_id_pub, fingerprint: &remote_fp, nonce: &remote_nonce };
                 let sas = compute_sas(&self.secrets.sas_salt, &me, &them);
                 let sas = sas.iter().map(|(e, n)| format!("{e} {n}")).collect::<Vec<_>>().join("  ");
-                self.emit(RoomEvent::Sas { peer_id: id, sas: Some(sas) });
+                self.emit(RoomEvent::Sas { peer_id: id, sas });
             }
             PeerEvent::Ctrl(v) => {
                 if v["t"] == "roster" {
@@ -466,12 +541,6 @@ impl Room {
 
     // ── gossip ──────────────────────────────────────────────────────────────
 
-    fn signed_bytes(author: &str, kind: &str, seq: u64, ts: u64, body: &[u8]) -> Vec<u8> {
-        let mut b = format!("veil/g/v1|{author}|{kind}|{seq}|{ts}|").into_bytes();
-        b.extend_from_slice(body);
-        b
-    }
-
     fn mark_seen(&mut self, sig: &str) {
         if self.seen.len() > 4096 {
             self.seen.retain(|_, t| t.elapsed() < Duration::from_millis(2 * MAX_SKEW_MS));
@@ -483,10 +552,8 @@ impl Room {
         let seq = self.seq;
         self.seq += 1;
         let ts = now_ms();
-        let sig = self.id.sign(&Self::signed_bytes(&self.id.peer_id, kind, seq, ts, body));
-        let frame = json!({"t": "g", "v": 1, "author": self.id.peer_id, "edPub": b64u(&self.id.ed_pub), "kind": kind,
-            "seq": seq, "ts": ts, "ttl": TTL, "body": b64u(body), "sig": b64u(&sig)});
-        self.mark_seen(&b64u(&sig));
+        let frame = gossip_frame(&self.id, kind, seq, ts, body);
+        self.mark_seen(frame["sig"].as_str().unwrap_or_default());
         for (id, s) in &self.peers {
             if s.ready && only.is_none_or(|o| o == id) {
                 let _ = s.tx.send(PeerCmd::Send { channel: CHAT, frame: Frame::Json(frame.clone()) });
@@ -496,44 +563,24 @@ impl Room {
     }
 
     fn gossip_receive(&mut self, f: Value, from: &str) {
-        let (Some(author), Some(ed), Some(kind), Some(seq), Some(ts), Some(ttl), Some(body), Some(sig)) = (
-            f["author"].as_str(),
-            f["edPub"].as_str(),
-            f["kind"].as_str(),
-            f["seq"].as_u64(),
-            f["ts"].as_u64(),
-            f["ttl"].as_u64(),
-            f["body"].as_str(),
-            f["sig"].as_str(),
-        ) else {
-            return;
-        };
-        if f["t"] != "g" || f["v"] != 1 || self.seen.contains_key(sig) || author == self.id.peer_id {
+        // Cheap checks first: a frame already seen (or our own) is not verified again.
+        let Some(sig) = f["sig"].as_str() else { return };
+        if self.seen.contains_key(sig) || f["author"].as_str() == Some(self.id.peer_id.as_str()) {
             return;
         }
-        if now_ms().abs_diff(ts) > MAX_SKEW_MS || ttl > 32 {
-            return;
-        }
-        let (Ok(ed_pub), Ok(body_bytes), Ok(sig_bytes)) = (from_b64u(ed), from_b64u(body), from_b64u(sig)) else {
-            return;
-        };
-        if peer_id_of(&ed_pub) != author
-            || !verify(&ed_pub, &sig_bytes, &Self::signed_bytes(author, kind, seq, ts, &body_bytes))
-        {
-            return;
-        }
-        self.mark_seen(sig);
+        let Some(Gossip { author, kind, ts, ttl, body: body_bytes }) = verify_gossip(&f, now_ms()) else { return };
+        let sig = sig.to_string();
+        self.mark_seen(&sig);
         if ttl > 1 {
             let mut fwd = f.clone();
             fwd["ttl"] = json!(ttl - 1);
             for (id, s) in &self.peers {
-                if s.ready && id != from && id != author {
+                if s.ready && id != from && *id != author {
                     let _ = s.tx.send(PeerCmd::Send { channel: CHAT, frame: Frame::Json(fwd.clone()) });
                 }
             }
         }
-        let author = author.to_string();
-        match kind {
+        match kind.as_str() {
             "presence" => {
                 if let Ok(p) = serde_json::from_slice::<Value>(&body_bytes) {
                     self.on_presence(&author, &f, &p, ts);
@@ -542,7 +589,7 @@ impl Room {
             "bye" => self.remove_member(&author),
             "skey" => {
                 if let Ok(b) = serde_json::from_slice::<Value>(&body_bytes) {
-                    if self.keys.receive(&self.id.peer_id, &self.statik, &self.secrets.bind_key, &author, &b) {
+                    if self.keys.receive(&self.id.peer_id, &self.statik, &author, &b) {
                         self.want.remove(&author);
                         for data in self.pending.remove(&author).unwrap_or_default() {
                             self.on_data(&author, &data);
@@ -564,12 +611,16 @@ impl Room {
         if self.presence_frames.get(author).and_then(|f| f["ts"].as_u64()).is_some_and(|prev| prev > ts) {
             return;
         }
-        let Some(x_pub) = p["xPub"].as_str().and_then(|x| from_b64u(x).ok()) else { return };
+        // The static KEM key members seal sender keys and routed signaling to.
+        let Some(kem_pub) = p["kemPub"].as_str().and_then(|x| from_b64u(x).ok()) else { return };
+        if pqbox::kem::PublicKey::from_bytes(&kem_pub).is_err() {
+            return;
+        }
         let nick: String = p["nick"].as_str().unwrap_or("").trim().chars().take(40).collect();
         let nick = if nick.is_empty() { "Guest".to_string() } else { nick };
         self.presence_frames.insert(author.to_string(), frame.clone());
         let is_new = !self.members.contains_key(author);
-        self.members.insert(author.to_string(), Member { nick: nick.clone(), x_pub, last_seen: Instant::now() });
+        self.members.insert(author.to_string(), Member { nick: nick.clone(), kem_pub, last_seen: Instant::now() });
         let asked =
             p["want"].as_array().is_some_and(|w| w.iter().any(|x| x.as_str() == Some(self.id.peer_id.as_str())));
         if is_new || asked {
@@ -592,13 +643,9 @@ impl Room {
         }
         let Some(m) = self.members.get(id) else { return };
         self.last_key_send.insert(id.to_string(), Instant::now());
-        let body = self.keys.wrap(
-            &self.id.peer_id,
-            &self.statik,
-            &self.secrets.bind_key,
-            &[(id.to_string(), m.x_pub.clone())],
-        );
-        self.publish("skey", body.to_string().as_bytes(), None);
+        for body in self.keys.wrap(&self.id.peer_id, &[(id.to_string(), m.kem_pub.clone())]) {
+            self.publish("skey", body.to_string().as_bytes(), None);
+        }
     }
 
     fn on_data(&mut self, author: &str, data: &[u8]) {
@@ -628,7 +675,7 @@ impl Room {
     }
 
     fn publish_presence(&mut self) {
-        let mut p = json!({"nick": self.nick, "xPub": b64u(&self.statik.public),
+        let mut p = json!({"nick": self.nick, "kemPub": b64u(&self.statik.public),
             "media": {"audio": false, "video": false, "screen": false}, "links": self.ready_ids(),
             "joinedAt": self.joined_at, "e2ee": false, "keyId": self.keys.key_id});
         if !self.want.is_empty() {
@@ -675,9 +722,11 @@ impl Room {
     fn rotate_and_distribute(&mut self) {
         self.keys.rotate();
         let recipients: Vec<(String, Vec<u8>)> =
-            self.members.iter().map(|(k, m)| (k.clone(), m.x_pub.clone())).collect();
-        let body = self.keys.wrap(&self.id.peer_id, &self.statik, &self.secrets.bind_key, &recipients);
-        self.publish("skey", body.to_string().as_bytes(), None);
+            self.members.iter().map(|(k, m)| (k.clone(), m.kem_pub.clone())).collect();
+        // At most 8 wraps per skey frame: a large room gets several frames with the same keyId.
+        for body in self.keys.wrap(&self.id.peer_id, &recipients) {
+            self.publish("skey", body.to_string().as_bytes(), None);
+        }
     }
 
     fn leave(&mut self) {
@@ -707,5 +756,65 @@ mod tests {
         assert!(!yields_to(&slot(false, false), "bb", "aa"));
         // A connected link is replaced: the other side considers it dead.
         assert!(!yields_to(&slot(true, true), "bb", "aa"));
+    }
+
+    #[test]
+    fn gossip_frames_verify_and_reject_tampering() {
+        let id = Identity::generate();
+        let now = now_ms();
+        let f = gossip_frame(&id, "data", 3, now, b"payload");
+        let g = verify_gossip(&f, now).expect("verifies");
+        assert_eq!((g.author.as_str(), g.kind.as_str(), g.ts, g.ttl), (id.peer_id.as_str(), "data", now, TTL));
+        assert_eq!(g.body, b"payload");
+        assert!(verify_gossip(&f, now + MAX_SKEW_MS + 1).is_none(), "clock skew");
+        let tamper = |field: &str, value: Value| {
+            let mut t = f.clone();
+            t[field] = value;
+            verify_gossip(&t, now).is_none()
+        };
+        assert!(tamper("seq", json!(4)), "seq");
+        assert!(tamper("kind", json!("skey")), "kind");
+        assert!(tamper("ts", json!(now + 1)), "ts");
+        assert!(tamper("body", json!(b64u(b"payloae"))), "body");
+        assert!(tamper("v", json!(1)), "version 1");
+        assert!(tamper("ttl", json!(33)), "ttl");
+        assert!(tamper("author", json!("0".repeat(20))), "author");
+        let other = Identity::generate();
+        assert!(tamper("idPub", json!(b64u(&other.id_pub))), "other identity");
+        let mut sig = from_b64u(f["sig"].as_str().unwrap()).unwrap();
+        sig[60] ^= 1;
+        assert!(tamper("sig", json!(b64u(&sig))), "flipped signature byte");
+        assert!(tamper("sig", json!(f["sig"].as_str().unwrap()[1..])), "signature length");
+        // A forwarded frame (lower TTL) still verifies: the TTL is not signed.
+        let mut fwd = f.clone();
+        fwd["ttl"] = json!(TTL - 1);
+        assert!(verify_gossip(&fwd, now).is_some());
+    }
+
+    #[test]
+    fn rosters_are_split_under_48_kib() {
+        let id = Identity::generate();
+        let now = now_ms();
+        let body = json!({"nick": "x", "kemPub": b64u(&[1u8; 1671]), "media": {}, "links": [], "joinedAt": now});
+        let frames: Vec<Value> =
+            (0..20).map(|i| gossip_frame(&id, "presence", i, now, body.to_string().as_bytes())).collect();
+        let msgs = roster_messages(&frames);
+        assert!(msgs.len() > 1);
+        assert!(msgs.iter().all(|m| m.to_string().len() <= ROSTER_MAX_BYTES && m["t"] == "roster"));
+        let all: Vec<Value> = msgs.iter().flat_map(|m| m["frames"].as_array().unwrap().clone()).collect();
+        assert_eq!(all, frames);
+        // Batches are full: no two consecutive messages could have been merged.
+        for w in msgs.windows(2) {
+            let first = w[1]["frames"][0].to_string().len();
+            assert!(w[0].to_string().len() + 1 + first > ROSTER_MAX_BYTES);
+        }
+        assert!(roster_messages(&[]).is_empty());
+        // A frame too large for a batch still goes, alone.
+        let big = json!({"pad": "x".repeat(ROSTER_MAX_BYTES)});
+        let msgs = roster_messages(&[frames[0].clone(), big.clone(), frames[1].clone()]);
+        assert_eq!(msgs.len(), 3);
+        assert_eq!(msgs[1]["frames"], json!([big]));
+        // Every batch, encrypted on ctrl, stays under the 64 KiB DataChannel limit.
+        const { assert!(ROSTER_MAX_BYTES + 1 + crate::peer::CHANNEL_OVERHEAD < crate::peer::MAX_MESSAGE) };
     }
 }

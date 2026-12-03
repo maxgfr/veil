@@ -1,5 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { importAesKey } from "../crypto/aead";
 import { randomBytes } from "../crypto/bytes";
 import { createIdentity } from "../crypto/session";
 import { EnvelopeOpener, expandSdp, MAX_AGE_MS, minimizeSdp, sealEnvelope } from "./envelope";
@@ -9,7 +8,7 @@ const TO = "fedcba9876543210fedc";
 const SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\na=fingerprint:sha-256 AA:BB\r\n";
 
 async function setup() {
-  const key = await importAesKey(randomBytes(32));
+  const key = randomBytes(32);
   const topic = randomBytes(32);
   return { key, topic, opener: new EnvelopeOpener(key) };
 }
@@ -32,7 +31,7 @@ describe("envelope", () => {
 
   test("an envelope forged with another key is rejected", async () => {
     const { topic, opener } = await setup();
-    const other = await importAesKey(randomBytes(32));
+    const other = randomBytes(32);
     const { wire } = await sealEnvelope(other, topic, FROM, { kind: "hello" });
     expect(await opener.open(wire, topic)).toBeNull();
   });
@@ -76,14 +75,14 @@ describe("envelope", () => {
     expect(await opener.open(late.wire, topic)).toBeNull();
     expect(skews).toEqual([300_000]);
     // A forgery with a stale timestamp says nothing about anyone's clock.
-    const other = await importAesKey(randomBytes(32));
+    const other = randomBytes(32);
     const forged = await sealEnvelope(other, topic, FROM, { kind: "hello" }, now - 300_000);
     expect(await opener.open(forged.wire, topic)).toBeNull();
     const mallory = await createIdentity();
     const spoofed = await sealEnvelope(
       key,
       topic,
-      { peerId: FROM.peerId, edPub: FROM.edPub, sign: mallory.sign },
+      { peerId: FROM.peerId, idPub: FROM.idPub, sign: mallory.sign },
       { kind: "hello" },
       now + 300_000,
     );
@@ -106,11 +105,11 @@ describe("envelope", () => {
     const victim = await createIdentity();
     const mallory = await createIdentity();
     // Claims the victim's id with its own key: the key does not hash to that id.
-    const borrowedId = { peerId: victim.peerId, edPub: mallory.edPub, sign: mallory.sign };
+    const borrowedId = { peerId: victim.peerId, idPub: mallory.idPub, sign: mallory.sign };
     const a = await sealEnvelope(key, topic, borrowedId, { kind: "bye" });
     expect(await opener.open(a.wire, topic)).toBeNull();
     // Presents the victim's public key but cannot produce its signature.
-    const borrowedKey = { peerId: victim.peerId, edPub: victim.edPub, sign: mallory.sign };
+    const borrowedKey = { peerId: victim.peerId, idPub: victim.idPub, sign: mallory.sign };
     const b = await sealEnvelope(key, topic, borrowedKey, { kind: "bye" });
     expect(await opener.open(b.wire, topic)).toBeNull();
     // The genuine sender still gets through.
@@ -120,5 +119,14 @@ describe("envelope", () => {
 
   test("SDP minimization is lossless", () => {
     expect(expandSdp(minimizeSdp(SDP))).toBe(SDP);
+  });
+});
+
+describe("envelope size", () => {
+  test("a post-quantum signed offer stays far below the transport limits", async () => {
+    const key = randomBytes(32);
+    const sdp = `${SDP}${"a=candidate:1 1 udp 2122260223 192.168.1.20 54321 typ host\r\n".repeat(20)}`;
+    const { wire } = await sealEnvelope(key, randomBytes(32), FROM, { kind: "offer", to: TO, sdp });
+    expect(wire.length).toBeLessThan(20_000);
   });
 });

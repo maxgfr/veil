@@ -12,8 +12,11 @@ interface Detector {
 type DetectorCtor = new (opts: { formats: string[] }) => Detector;
 
 export function QrScanner(props: {
-  onResult: (text: string) => void;
+  /** Return false to keep scanning (one part of a multi-part code was read). */
+  onResult: (text: string) => unknown;
   onCancel: () => void;
+  /** Shown under the camera preview (e.g. how many parts were read). */
+  status?: string;
 }): JSX.Element {
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
@@ -59,10 +62,7 @@ export function QrScanner(props: {
                 ?.data ?? null;
           }
         }
-        if (text && !stopped) {
-          props.onResult(text);
-          return;
-        }
+        if (text && !stopped && props.onResult(text) !== false) return;
         timer = setTimeout(scan, 120);
       };
       void scan();
@@ -84,6 +84,11 @@ export function QrScanner(props: {
           <video ref={video} playsInline muted aria-label="Camera preview for QR scanning" />
           <div class="scanner-reticle" aria-hidden="true" />
         </div>
+      )}
+      {props.status && (
+        <p class="muted" aria-live="polite">
+          {props.status}
+        </p>
       )}
       <button type="button" class="btn btn-ghost" onClick={props.onCancel}>
         Cancel

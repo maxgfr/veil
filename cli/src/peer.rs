@@ -1,17 +1,26 @@
-//! One WebRTC connection to one member, as in `src/mesh/peer.ts`: three
-//! negotiated DataChannels (ctrl 0, chat 1, file 2), non-trickle ICE, an
-//! in-band handshake bound to both DTLS fingerprints, then every message
+//! One WebRTC connection to one member (protocol v2): three negotiated
+//! DataChannels (ctrl 0, chat 1, file 2), non-trickle ICE, an in-band
+//! post-quantum handshake bound to both DTLS fingerprints, then every message
 //! encrypted by a counter-based SecureChannel.
+//!
+//! Handshake, on the ctrl channel as cleartext JSON strings (inside DTLS): each
+//! side sends a hello with its composite signing key, a fresh `pqbox-max` KEM
+//! public key and a SAS commitment, signed together with both fingerprints;
+//! after verifying the remote hello it encapsulates to the remote KEM key and
+//! sends the ciphertext. Both shared secrets, in lo/hi order, give the session
+//! secret, from which each channel derives one key per direction.
 //!
 //! Each peer runs as an actor task; the room talks to it with `PeerCmd` and
 //! hears back through `PeerEvent`.
 
-use crate::crypto::{b64u, from_b64u, hkdf32, normalize_fingerprint, random, sas_commit, sdp_fingerprint, sha256};
+use crate::crypto::{
+    b64u, decrypt, encrypt, from_b64u, hkdf32, normalize_fingerprint, random, rng, sas_commit, sdp_fingerprint, sha256,
+    PROTOCOL_VERSION,
+};
 use crate::identity::{peer_id_of, verify, Identity};
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
 use anyhow::{anyhow, bail, Result};
 use bytes::BytesMut;
+use pqbox::{kem, Suite};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -22,15 +31,19 @@ use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
     RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSdpType, RTCSessionDescription, SettingEngine,
 };
-use x25519_dalek::{EphemeralSecret, PublicKey};
 
 pub const LABELS: [&str; 3] = ["ctrl", "chat", "file"];
 pub const CTRL: usize = 0;
 pub const CHAT: usize = 1;
 pub const FILE: usize = 2;
+/// Every DataChannel message must stay under 64 KiB.
+pub const MAX_MESSAGE: usize = 64 * 1024 - 1;
+/// What the SecureChannel adds to a frame: counter (8) + pqbox AEAD header, nonce and tag (46).
+pub const CHANNEL_OVERHEAD: usize = 8 + 46;
 const GATHER_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const PING_EVERY: Duration = Duration::from_secs(5);
+const CHAN_SALT: &[u8] = b"veil/v2";
 
 /// A plaintext frame inside a SecureChannel: JSON (tag 0) or binary (tag 1).
 #[derive(Debug, Clone)]
@@ -64,37 +77,30 @@ impl Frame {
     }
 }
 
-/// msg = counter (8, BE) || AES-GCM(nonce = 0^4 || counter, aad = counter). Rejects replay/reorder.
+/// msg = u64be(counter) || AEAD(key, frame, aad = u64be(counter)), pqbox XChaCha20-Poly1305 with
+/// a random nonce. Counters strictly increase: replayed or reordered messages are rejected.
 pub struct SecureChannel {
-    send: Aes256Gcm,
-    recv: Aes256Gcm,
+    send: [u8; 32],
+    recv: [u8; 32],
     send_ctr: u64,
     recv_ctr: Option<u64>,
 }
 
 impl SecureChannel {
     pub fn new(send_key: &[u8; 32], recv_key: &[u8; 32]) -> Self {
-        Self {
-            send: Aes256Gcm::new(send_key.into()),
-            recv: Aes256Gcm::new(recv_key.into()),
-            send_ctr: 0,
-            recv_ctr: None,
-        }
+        Self { send: *send_key, recv: *recv_key, send_ctr: 0, recv_ctr: None }
     }
 
     pub fn encrypt(&mut self, pt: &[u8]) -> Vec<u8> {
         let ctr = self.send_ctr.to_be_bytes();
         self.send_ctr += 1;
-        let mut nonce = [0u8; 12];
-        nonce[4..].copy_from_slice(&ctr);
-        let ct = self.send.encrypt(Nonce::from_slice(&nonce), Payload { msg: pt, aad: &ctr }).expect("AES-GCM");
         let mut out = ctr.to_vec();
-        out.extend_from_slice(&ct);
+        out.extend_from_slice(&encrypt(&self.send, pt, &ctr));
         out
     }
 
     pub fn decrypt(&mut self, msg: &[u8]) -> Result<Vec<u8>> {
-        if msg.len() < 8 + 16 {
+        if msg.len() < CHANNEL_OVERHEAD {
             bail!("short");
         }
         let ctr: [u8; 8] = msg[..8].try_into()?;
@@ -102,63 +108,151 @@ impl SecureChannel {
         if self.recv_ctr.is_some_and(|last| n <= last) {
             bail!("replay");
         }
-        let mut nonce = [0u8; 12];
-        nonce[4..].copy_from_slice(&ctr);
-        let pt = self
-            .recv
-            .decrypt(Nonce::from_slice(&nonce), Payload { msg: &msg[8..], aad: &ctr })
-            .map_err(|_| anyhow!("decryption failed"))?;
+        let pt = decrypt(&self.recv, &msg[8..], &ctr)?;
         self.recv_ctr = Some(n);
         Ok(pt)
     }
 }
 
-fn transcript(bind_key: &[u8], x_pub: &[u8], own_fp: &str, other_fp: &str) -> Vec<u8> {
-    let mut t = b"veil/hs/v1".to_vec();
+/// T = "veil/hs/v2" || SHA-256(bindKey) || kemPub || commit || norm(ownFp) "|" norm(otherFp): what a hello signs.
+fn transcript(bind_key: &[u8], kem_pub: &[u8], commit: &[u8], own_fp: &str, other_fp: &str) -> Vec<u8> {
+    let mut t = b"veil/hs/v2".to_vec();
     t.extend_from_slice(&sha256(bind_key));
-    t.extend_from_slice(x_pub);
+    t.extend_from_slice(kem_pub);
+    t.extend_from_slice(commit);
     t.extend_from_slice(format!("{}|{}", normalize_fingerprint(own_fp), normalize_fingerprint(other_fp)).as_bytes());
     t
 }
 
-/// The SAS commitment gets its own signature, so `sig` stays verifiable by peers that predate it.
-fn commit_transcript(t: &[u8], commit: &[u8]) -> Vec<u8> {
-    let mut out = b"veil/hs-commit/v1".to_vec();
-    out.extend_from_slice(t);
-    out.extend_from_slice(commit);
-    out
+/// Our hello: {"t":"hs","v":2,idPub,kemPub,commit,sig}.
+pub fn hello_message(
+    identity: &Identity,
+    bind_key: &[u8],
+    kem_pub: &[u8],
+    commit: &[u8; 32],
+    local_fp: &str,
+    remote_fp: &str,
+) -> Value {
+    let sig = identity.sign(&transcript(bind_key, kem_pub, commit, local_fp, remote_fp));
+    json!({
+        "t": "hs", "v": PROTOCOL_VERSION, "idPub": b64u(&identity.id_pub), "kemPub": b64u(kem_pub),
+        "commit": b64u(commit), "sig": b64u(&sig),
+    })
 }
 
-/// Inputs of the pairwise session derivation (both ends of one DTLS association).
+/// A verified remote hello.
+pub struct RemoteHello {
+    pub id_pub: Vec<u8>,
+    pub kem_pub: kem::PublicKey,
+    /// The serialized KEM public key, as signed and hashed into the session.
+    pub kem_pub_bytes: Vec<u8>,
+    pub commit: [u8; 32],
+}
+
+/// Checks a remote hello: version, identity (its key hashes to the expected peer id), a 32-byte
+/// commitment, the signature over T(remote kemPub, commit, remoteFp, localFp) and the KEM key.
+pub fn check_hello(
+    v: &Value,
+    bind_key: &[u8],
+    remote_id: &str,
+    remote_fp: &str,
+    local_fp: &str,
+) -> Result<RemoteHello> {
+    if v["v"] != PROTOCOL_VERSION {
+        bail!("unsupported protocol version");
+    }
+    let field = |name: &str| from_b64u(v[name].as_str().unwrap_or_default());
+    let (id_pub, kem_pub_bytes, commit, sig) = (field("idPub")?, field("kemPub")?, field("commit")?, field("sig")?);
+    if peer_id_of(&id_pub) != remote_id {
+        bail!("identity mismatch");
+    }
+    let commit: [u8; 32] = commit.try_into().map_err(|_| anyhow!("bad commit"))?;
+    if !verify(&id_pub, &sig, &transcript(bind_key, &kem_pub_bytes, &commit, remote_fp, local_fp)) {
+        bail!("bad signature");
+    }
+    let kem_pub = kem::PublicKey::from_bytes(&kem_pub_bytes).map_err(|_| anyhow!("bad KEM key"))?;
+    Ok(RemoteHello { id_pub, kem_pub, kem_pub_bytes, commit })
+}
+
+/// The session secret, from the lo party's (smaller peer id) and the hi party's values:
+/// HKDF(ikm = ss_lo || ss_hi, salt = bindKey, info = "veil/session/v2"
+///   || SHA-256(kemPub_lo || kemPub_hi || ct_lo || ct_hi) || norm(fp_lo) "|" norm(fp_hi)),
+/// where ct_lo is the ciphertext lo produced (to hi's kemPub) and ss_lo its shared secret.
+#[allow(clippy::too_many_arguments)]
+pub fn session_secret(
+    bind_key: &[u8],
+    lo_kem_pub: &[u8],
+    hi_kem_pub: &[u8],
+    ct_lo: &[u8],
+    ct_hi: &[u8],
+    ss_lo: &[u8],
+    ss_hi: &[u8],
+    fp_lo: &str,
+    fp_hi: &str,
+) -> [u8; 32] {
+    let ikm = [ss_lo, ss_hi].concat();
+    let mut info = b"veil/session/v2".to_vec();
+    info.extend_from_slice(&sha256(&[lo_kem_pub, hi_kem_pub, ct_lo, ct_hi].concat()));
+    info.extend_from_slice(format!("{}|{}", normalize_fingerprint(fp_lo), normalize_fingerprint(fp_hi)).as_bytes());
+    hkdf32(&ikm, bind_key, &info)
+}
+
+/// Key of one channel direction: HKDF(secret, "veil/v2", "chan/{label}/{from}>{to}").
+pub fn chan_key(secret: &[u8], label: &str, from: &str, to: &str) -> [u8; 32] {
+    hkdf32(secret, CHAN_SALT, format!("chan/{label}/{from}>{to}").as_bytes())
+}
+
+/// The handshake values as one side sees them.
 pub struct SessionInputs<'a> {
-    pub shared: &'a [u8],
     pub bind_key: &'a [u8],
     pub me: &'a str,
     pub them: &'a str,
-    pub my_x: &'a [u8],
-    pub their_x: &'a [u8],
+    pub my_kem_pub: &'a [u8],
+    pub their_kem_pub: &'a [u8],
+    /// The ciphertext we encapsulated to their KEM key, and its shared secret.
+    pub my_ct: &'a [u8],
+    pub my_ss: &'a [u8],
+    /// The ciphertext they encapsulated to our KEM key, and the shared secret we decapsulated.
+    pub their_ct: &'a [u8],
+    pub their_ss: &'a [u8],
     pub local_fp: &'a str,
     pub remote_fp: &'a str,
 }
 
-/// Session keys for the three channels, exactly as `PeerSession` derives them.
-pub fn session_channels(i: &SessionInputs<'_>) -> Vec<SecureChannel> {
-    let SessionInputs { shared, bind_key, me, them, my_x, their_x, local_fp, remote_fp } = *i;
-    let me_low = me < them;
-    let (lo_x, hi_x) = if me_low { (my_x, their_x) } else { (their_x, my_x) };
-    let (lo_fp, hi_fp) = if me_low { (local_fp, remote_fp) } else { (remote_fp, local_fp) };
-    let mut info = b"veil/session/v1".to_vec();
-    info.extend_from_slice(lo_x);
-    info.extend_from_slice(hi_x);
-    info.extend_from_slice(format!("{}|{}", normalize_fingerprint(lo_fp), normalize_fingerprint(hi_fp)).as_bytes());
-    let secret = hkdf32(shared, bind_key, &info);
+/// [`session_secret`] with our values put in lo/hi order.
+pub fn derive_session(i: &SessionInputs<'_>) -> [u8; 32] {
+    if i.me < i.them {
+        session_secret(
+            i.bind_key,
+            i.my_kem_pub,
+            i.their_kem_pub,
+            i.my_ct,
+            i.their_ct,
+            i.my_ss,
+            i.their_ss,
+            i.local_fp,
+            i.remote_fp,
+        )
+    } else {
+        session_secret(
+            i.bind_key,
+            i.their_kem_pub,
+            i.my_kem_pub,
+            i.their_ct,
+            i.my_ct,
+            i.their_ss,
+            i.my_ss,
+            i.remote_fp,
+            i.local_fp,
+        )
+    }
+}
+
+/// The three SecureChannels (ctrl, chat, file) of a session secret.
+pub fn session_channels(secret: &[u8], me: &str, them: &str) -> Vec<SecureChannel> {
     LABELS
         .iter()
-        .map(|label| {
-            let send = hkdf32(&secret, b"veil/v1", format!("chan/{label}/{me}>{them}").as_bytes());
-            let recv = hkdf32(&secret, b"veil/v1", format!("chan/{label}/{them}>{me}").as_bytes());
-            SecureChannel::new(&send, &recv)
-        })
+        .map(|label| SecureChannel::new(&chan_key(secret, label, me, them), &chan_key(secret, label, them, me)))
         .collect()
 }
 
@@ -169,13 +263,11 @@ pub enum PeerEvent {
         kind: &'static str,
         sdp: String,
     },
-    /// `outdated`: the peer predates the SAS commitment, so no emojis can be trusted.
-    Connected {
-        outdated: bool,
-    },
+    /// The handshake completed: every channel is now encrypted.
+    Connected,
     /// The peer revealed the SAS nonce it had committed to: the emojis can be computed.
     Sas {
-        remote_ed_pub: Vec<u8>,
+        remote_id_pub: Vec<u8>,
         local_fp: String,
         remote_fp: String,
         local_nonce: [u8; 32],
@@ -192,6 +284,13 @@ pub enum PeerCmd {
     Remote { kind: String, sdp: String },
     Send { channel: usize, frame: Frame },
     Close(String),
+}
+
+/// Our side of the KEM exchange, between the remote hello and the remote ciphertext.
+struct Exchange {
+    their_kem_pub: Vec<u8>,
+    my_ct: Vec<u8>,
+    my_ss: kem::SharedSecret,
 }
 
 pub struct PeerOptions {
@@ -254,14 +353,17 @@ struct Actor {
     have_local_offer: bool,
     connected: bool,
     secure: Option<Vec<SecureChannel>>,
-    hs: Option<(EphemeralSecret, [u8; 32])>,
-    /// Our SAS nonce (committed to in our hello) and the peer's commitment, if it sent one.
+    /// Our hello's KEM key pair (fresh per connection) and its serialized public key.
+    hs: Option<(kem::SecretKey, Vec<u8>)>,
+    /// After the remote hello: its KEM key, and the ciphertext we encapsulated to it with its shared secret.
+    exchange: Option<Exchange>,
+    /// Our SAS nonce (committed to in our hello) and the peer's commitment (from its hello).
     sas_nonce: [u8; 32],
     remote_commit: Option<[u8; 32]>,
     sas_revealed: bool,
     local_fp: String,
     remote_fp: String,
-    remote_ed_pub: Vec<u8>,
+    remote_id_pub: Vec<u8>,
     /// The last offer taken from outside: a copy of it before the link is up means our answer was lost.
     remote_offer: String,
     pending: Vec<(usize, Vec<u8>)>,
@@ -306,12 +408,13 @@ async fn run(
         connected: false,
         secure: None,
         hs: None,
+        exchange: None,
         sas_nonce: random(),
         remote_commit: None,
         sas_revealed: false,
         local_fp: String::new(),
         remote_fp: String::new(),
-        remote_ed_pub: Vec::new(),
+        remote_id_pub: Vec::new(),
         remote_offer: String::new(),
         pending: Vec::new(),
         last_heard: Instant::now(),
@@ -496,7 +599,7 @@ impl Actor {
                 if msg.is_string {
                     if i == CTRL && self.secure.is_none() {
                         if let Ok(v) = serde_json::from_slice::<Value>(&msg.data) {
-                            if let Err(e) = self.finish_handshake(&v).await {
+                            if let Err(e) = self.on_handshake(&v).await {
                                 return Some(format!("handshake failed: {e}"));
                             }
                         }
@@ -522,77 +625,78 @@ impl Actor {
         if let Some(d) = self.pc.remote_description().await {
             self.remote_fp = sdp_fingerprint(&d.sdp);
         }
-        let secret = EphemeralSecret::random_from_rng(rand::rngs::OsRng);
-        let x_pub = PublicKey::from(&secret).to_bytes();
-        let t = transcript(&self.opts.bind_key, &x_pub, &self.local_fp, &self.remote_fp);
-        let commit = sas_commit(&self.sas_nonce);
-        let sig = self.opts.identity.sign(&t);
-        let csig = self.opts.identity.sign(&commit_transcript(&t, &commit));
-        let hello = json!({
-            "t": "hs", "v": 1, "edPub": b64u(&self.opts.identity.ed_pub), "xPub": b64u(&x_pub), "sig": b64u(&sig),
-            "commit": b64u(&commit), "csig": b64u(&csig),
-        });
-        self.hs = Some((secret, x_pub));
+        let kem_sk = kem::SecretKey::generate(Suite::Max, &mut rng()).expect("KEM key generation");
+        let kem_pub = kem_sk.public_key().to_bytes();
+        let hello = hello_message(
+            &self.opts.identity,
+            &self.opts.bind_key,
+            &kem_pub,
+            &sas_commit(&self.sas_nonce),
+            &self.local_fp,
+            &self.remote_fp,
+        );
+        self.hs = Some((kem_sk, kem_pub));
         if let Some(dc) = self.dcs.get(CTRL) {
             let _ = dc.send_text(&hello.to_string()).await;
         }
     }
 
-    async fn finish_handshake(&mut self, v: &Value) -> Result<()> {
-        if v["t"] != "hs" {
-            return Ok(());
+    /// Cleartext handshake messages on ctrl: the remote hello, then its KEM ciphertext.
+    async fn on_handshake(&mut self, v: &Value) -> Result<()> {
+        match v["t"].as_str() {
+            Some("hs") => self.on_hello(v).await,
+            Some("kem") => self.on_kem(v).await,
+            _ => Ok(()),
         }
+    }
+
+    /// Verifies the remote hello, encapsulates to its KEM key and sends the ciphertext.
+    async fn on_hello(&mut self, v: &Value) -> Result<()> {
         if self.hs.is_none() {
             self.start_handshake().await;
         }
-        let ed_pub = from_b64u(v["edPub"].as_str().unwrap_or_default())?;
-        let their_x: [u8; 32] =
-            from_b64u(v["xPub"].as_str().unwrap_or_default())?.try_into().map_err(|_| anyhow!("bad key"))?;
-        let sig: [u8; 64] =
-            from_b64u(v["sig"].as_str().unwrap_or_default())?.try_into().map_err(|_| anyhow!("bad signature"))?;
-        if peer_id_of(&ed_pub) != self.opts.remote_id {
-            bail!("identity mismatch");
+        if self.exchange.is_some() {
+            bail!("unexpected hello");
         }
-        let t = transcript(&self.opts.bind_key, &their_x, &self.remote_fp, &self.local_fp);
-        if !verify(&ed_pub, &sig, &t) {
-            bail!("bad signature");
+        let hello = check_hello(v, &self.opts.bind_key, &self.opts.remote_id, &self.remote_fp, &self.local_fp)?;
+        let (ct, ss) = hello.kem_pub.encapsulate(&mut rng()).map_err(|_| anyhow!("encapsulation failed"))?;
+        let ct = ct.to_bytes();
+        let msg = json!({"t": "kem", "ct": b64u(&ct)}).to_string();
+        self.remote_id_pub = hello.id_pub;
+        self.remote_commit = Some(hello.commit);
+        self.exchange = Some(Exchange { their_kem_pub: hello.kem_pub_bytes, my_ct: ct, my_ss: ss });
+        if let Some(dc) = self.dcs.get(CTRL) {
+            dc.send_text(&msg).await.map_err(|e| anyhow!("send: {e}"))?;
         }
-        // The SAS commitment and its signature come together, or not at all (older peers).
-        let remote_commit = match (v["commit"].as_str(), v["csig"].as_str()) {
-            (None, None) => None,
-            (Some(commit), Some(csig)) => {
-                let commit: [u8; 32] = from_b64u(commit)?.try_into().map_err(|_| anyhow!("bad commit"))?;
-                if !verify(&ed_pub, &from_b64u(csig)?, &commit_transcript(&t, &commit)) {
-                    bail!("bad signature");
-                }
-                Some(commit)
-            }
-            _ => bail!("bad commit"),
-        };
-        let (secret, my_x) = self.hs.take().ok_or_else(|| anyhow!("no handshake"))?;
-        let shared = secret.diffie_hellman(&PublicKey::from(their_x));
-        if shared.as_bytes().iter().all(|b| *b == 0) {
-            bail!("bad key");
-        }
+        Ok(())
+    }
+
+    /// Decapsulates the remote ciphertext and derives the session; then reveals our SAS nonce.
+    async fn on_kem(&mut self, v: &Value) -> Result<()> {
+        let ex = self.exchange.take().ok_or_else(|| anyhow!("KEM ciphertext before hello"))?;
+        let (kem_sk, my_kem_pub) = self.hs.take().ok_or_else(|| anyhow!("no handshake"))?;
+        let their_ct = from_b64u(v["ct"].as_str().unwrap_or_default())?;
+        let ct = kem::Ciphertext::from_bytes(&their_ct).map_err(|_| anyhow!("bad KEM ciphertext"))?;
+        let their_ss = kem_sk.decapsulate(&ct).map_err(|_| anyhow!("bad KEM ciphertext"))?;
         let me = self.opts.identity.peer_id.clone();
-        self.secure = Some(session_channels(&SessionInputs {
-            shared: shared.as_bytes(),
+        let secret = derive_session(&SessionInputs {
             bind_key: &self.opts.bind_key,
             me: &me,
             them: &self.opts.remote_id,
-            my_x: &my_x,
-            their_x: &their_x,
+            my_kem_pub: &my_kem_pub,
+            their_kem_pub: &ex.their_kem_pub,
+            my_ct: &ex.my_ct,
+            my_ss: ex.my_ss.as_bytes(),
+            their_ct: &their_ct,
+            their_ss: their_ss.as_bytes(),
             local_fp: &self.local_fp,
             remote_fp: &self.remote_fp,
-        }));
-        self.remote_ed_pub = ed_pub;
-        self.remote_commit = remote_commit;
-        let _ = self.events.send((self.key, PeerEvent::Connected { outdated: remote_commit.is_none() }));
-        // The peer has committed to its SAS nonce (in its hello): ours can be revealed now.
-        if remote_commit.is_some() {
-            let nonce = b64u(&self.sas_nonce);
-            self.send(CTRL, &Frame::Json(json!({"t": "sas", "nonce": nonce}))).await;
-        }
+        });
+        self.secure = Some(session_channels(&secret, &me, &self.opts.remote_id));
+        let _ = self.events.send((self.key, PeerEvent::Connected));
+        // The peer committed to its SAS nonce in its hello: ours can be revealed now.
+        let nonce = b64u(&self.sas_nonce);
+        self.send(CTRL, &Frame::Json(json!({"t": "sas", "nonce": nonce}))).await;
         for (i, data) in std::mem::take(&mut self.pending) {
             if self.on_secure_message(i, &data).await.is_some() {
                 break;
@@ -631,7 +735,7 @@ impl Actor {
                         let _ = self.events.send((
                             self.key,
                             PeerEvent::Sas {
-                                remote_ed_pub: self.remote_ed_pub.clone(),
+                                remote_id_pub: self.remote_id_pub.clone(),
                                 local_fp: self.local_fp.clone(),
                                 remote_fp: self.remote_fp.clone(),
                                 local_nonce: self.sas_nonce,
@@ -690,6 +794,12 @@ impl Actor {
             return;
         }
         let sealed = chans[channel].encrypt(&frame.encode());
+        if sealed.len() > MAX_MESSAGE {
+            if std::env::var_os("VEIL_DEBUG").is_some() {
+                eprintln!("[debug] dropped a {}-byte message on {}: over 64 KiB", sealed.len(), LABELS[channel]);
+            }
+            return;
+        }
         if let Some(dc) = self.dcs.get(channel) {
             let _ = dc.send(BytesMut::from(&sealed[..])).await;
         }
@@ -717,9 +827,168 @@ mod tests {
         let mut b = SecureChannel::new(&k2, &k1);
         let m0 = a.encrypt(b"zero");
         let m1 = a.encrypt(b"one");
+        assert_eq!(m1.len(), 3 + CHANNEL_OVERHEAD);
+        assert_eq!(&m1[..8], &1u64.to_be_bytes());
         assert_eq!(b.decrypt(&m1).unwrap(), b"one");
         assert!(b.decrypt(&m0).is_err(), "reordered");
         assert!(b.decrypt(&m1).is_err(), "replayed");
+    }
+
+    #[test]
+    fn secure_channel_rejects_tampering_and_other_keys() {
+        let (k1, k2) = ([1u8; 32], [2u8; 32]);
+        let mut a = SecureChannel::new(&k1, &k2);
+        let m = a.encrypt(b"payload");
+        for i in [0, 7, 8, 20, m.len() - 1] {
+            let mut bad = m.clone();
+            bad[i] ^= 1;
+            assert!(SecureChannel::new(&k2, &k1).decrypt(&bad).is_err(), "flipped byte {i}");
+        }
+        assert!(SecureChannel::new(&k2, &[3u8; 32]).decrypt(&m).is_err(), "other key");
+        assert_eq!(SecureChannel::new(&k2, &k1).decrypt(&m).unwrap(), b"payload");
+    }
+
+    struct Side {
+        id: Identity,
+        kem_sk: kem::SecretKey,
+        kem_pub: Vec<u8>,
+        nonce: [u8; 32],
+        fp: &'static str,
+    }
+
+    fn side(fp: &'static str) -> Side {
+        let kem_sk = kem::SecretKey::generate(Suite::Max, &mut rng()).unwrap();
+        let kem_pub = kem_sk.public_key().to_bytes();
+        Side { id: Identity::generate(), kem_sk, kem_pub, nonce: random(), fp }
+    }
+
+    /// Runs the handshake between two sides and returns both sides' session secrets.
+    fn handshake(bind: &[u8; 32], a: &Side, b: &Side) -> ([u8; 32], [u8; 32]) {
+        let hello_a = hello_message(&a.id, bind, &a.kem_pub, &sas_commit(&a.nonce), a.fp, b.fp);
+        let hello_b = hello_message(&b.id, bind, &b.kem_pub, &sas_commit(&b.nonce), b.fp, a.fp);
+        // Each side checks the other's hello, then encapsulates to its KEM key.
+        let seen_by_a = check_hello(&hello_b, bind, &b.id.peer_id, b.fp, a.fp).unwrap();
+        let seen_by_b = check_hello(&hello_a, bind, &a.id.peer_id, a.fp, b.fp).unwrap();
+        assert_eq!(seen_by_a.commit, sas_commit(&b.nonce));
+        assert_eq!(seen_by_b.id_pub, a.id.id_pub);
+        let (ct_a, ss_a) = seen_by_a.kem_pub.encapsulate(&mut rng()).unwrap();
+        let (ct_b, ss_b) = seen_by_b.kem_pub.encapsulate(&mut rng()).unwrap();
+        // The ciphertexts travel as bytes and are decapsulated on the other side.
+        let (ct_a, ct_b) = (ct_a.to_bytes(), ct_b.to_bytes());
+        let ss_b_at_a = a.kem_sk.decapsulate(&kem::Ciphertext::from_bytes(&ct_b).unwrap()).unwrap();
+        let ss_a_at_b = b.kem_sk.decapsulate(&kem::Ciphertext::from_bytes(&ct_a).unwrap()).unwrap();
+        let secret_a = derive_session(&SessionInputs {
+            bind_key: bind,
+            me: &a.id.peer_id,
+            them: &b.id.peer_id,
+            my_kem_pub: &a.kem_pub,
+            their_kem_pub: &seen_by_a.kem_pub_bytes,
+            my_ct: &ct_a,
+            my_ss: ss_a.as_bytes(),
+            their_ct: &ct_b,
+            their_ss: ss_b_at_a.as_bytes(),
+            local_fp: a.fp,
+            remote_fp: b.fp,
+        });
+        let secret_b = derive_session(&SessionInputs {
+            bind_key: bind,
+            me: &b.id.peer_id,
+            them: &a.id.peer_id,
+            my_kem_pub: &b.kem_pub,
+            their_kem_pub: &seen_by_b.kem_pub_bytes,
+            my_ct: &ct_b,
+            my_ss: ss_b.as_bytes(),
+            their_ct: &ct_a,
+            their_ss: ss_a_at_b.as_bytes(),
+            local_fp: b.fp,
+            remote_fp: a.fp,
+        });
+        (secret_a, secret_b)
+    }
+
+    #[test]
+    fn handshake_derives_the_same_session_on_both_sides() {
+        let bind = [7u8; 32];
+        let (a, b) = (side("sha-256 aa:aa"), side("SHA-256 BB:BB"));
+        let (sa, sb) = handshake(&bind, &a, &b);
+        assert_eq!(sa, sb);
+        // A fresh handshake (new encapsulations) gives a new session.
+        let (sa2, _) = handshake(&bind, &a, &b);
+        assert_ne!(sa, sa2);
+        let mut ca = session_channels(&sa, &a.id.peer_id, &b.id.peer_id);
+        let mut cb = session_channels(&sb, &b.id.peer_id, &a.id.peer_id);
+        for i in [CTRL, CHAT, FILE] {
+            let m = ca[i].encrypt(LABELS[i].as_bytes());
+            assert_eq!(cb[i].decrypt(&m).unwrap(), LABELS[i].as_bytes());
+            let back = cb[i].encrypt(b"back");
+            assert_eq!(ca[i].decrypt(&back).unwrap(), b"back");
+        }
+        // Channels and directions use distinct keys.
+        let m = ca[CTRL].encrypt(b"x");
+        assert!(cb[CHAT].decrypt(&m).is_err());
+        let own = ca[CTRL].encrypt(b"x");
+        assert!(ca[CTRL].decrypt(&own).is_err());
+    }
+
+    #[test]
+    fn session_secret_is_bound_to_every_input() {
+        let (bind, kp_lo, kp_hi, ct_lo, ct_hi, ss_lo, ss_hi) =
+            ([1u8; 32], [2u8; 8], [3u8; 8], [4u8; 8], [5u8; 8], [6u8; 32], [7u8; 32]);
+        let base = session_secret(&bind, &kp_lo, &kp_hi, &ct_lo, &ct_hi, &ss_lo, &ss_hi, "sha-256 aa", "sha-256 bb");
+        // Fingerprints are normalized.
+        assert_eq!(
+            base,
+            session_secret(&bind, &kp_lo, &kp_hi, &ct_lo, &ct_hi, &ss_lo, &ss_hi, "SHA-256 AA", "sha-256 BB")
+        );
+        let others = [
+            session_secret(&[9u8; 32], &kp_lo, &kp_hi, &ct_lo, &ct_hi, &ss_lo, &ss_hi, "sha-256 aa", "sha-256 bb"),
+            session_secret(&bind, &kp_hi, &kp_lo, &ct_lo, &ct_hi, &ss_lo, &ss_hi, "sha-256 aa", "sha-256 bb"),
+            session_secret(&bind, &kp_lo, &kp_hi, &ct_hi, &ct_lo, &ss_lo, &ss_hi, "sha-256 aa", "sha-256 bb"),
+            session_secret(&bind, &kp_lo, &kp_hi, &ct_lo, &ct_hi, &ss_hi, &ss_lo, "sha-256 aa", "sha-256 bb"),
+            session_secret(&bind, &kp_lo, &kp_hi, &ct_lo, &ct_hi, &ss_lo, &ss_hi, "sha-256 bb", "sha-256 aa"),
+        ];
+        assert!(others.iter().all(|o| *o != base));
+        assert_ne!(chan_key(&base, "ctrl", "a", "b"), chan_key(&base, "ctrl", "b", "a"));
+        assert_ne!(chan_key(&base, "ctrl", "a", "b"), chan_key(&base, "chat", "a", "b"));
+    }
+
+    #[test]
+    fn hellos_are_checked() {
+        let bind = [7u8; 32];
+        let (a, b) = (side("sha-256 aa"), side("sha-256 bb"));
+        let hello = hello_message(&a.id, &bind, &a.kem_pub, &sas_commit(&a.nonce), a.fp, b.fp);
+        assert_eq!(hello["v"], 2);
+        assert!(hello.get("csig").is_none() && hello.get("xPub").is_none() && hello.get("edPub").is_none());
+        assert!(check_hello(&hello, &bind, &a.id.peer_id, a.fp, b.fp).is_ok());
+        assert!(check_hello(&hello, &bind, &b.id.peer_id, a.fp, b.fp).is_err(), "other identity");
+        assert!(check_hello(&hello, &[8u8; 32], &a.id.peer_id, a.fp, b.fp).is_err(), "other room");
+        assert!(check_hello(&hello, &bind, &a.id.peer_id, b.fp, a.fp).is_err(), "swapped fingerprints");
+        assert!(check_hello(&hello, &bind, &a.id.peer_id, "sha-256 cc", b.fp).is_err(), "other DTLS session");
+        let mut h = hello.clone();
+        h["kemPub"] = json!(b64u(&b.kem_pub));
+        assert!(check_hello(&h, &bind, &a.id.peer_id, a.fp, b.fp).is_err(), "substituted KEM key");
+        let mut h = hello.clone();
+        h["commit"] = json!(b64u(&sas_commit(&b.nonce)));
+        assert!(check_hello(&h, &bind, &a.id.peer_id, a.fp, b.fp).is_err(), "substituted commitment");
+        let mut h = hello.clone();
+        h["commit"] = json!(b64u(&[0u8; 16]));
+        assert!(check_hello(&h, &bind, &a.id.peer_id, a.fp, b.fp).is_err(), "short commitment");
+        let mut h = hello.clone();
+        h.as_object_mut().unwrap().remove("commit");
+        assert!(check_hello(&h, &bind, &a.id.peer_id, a.fp, b.fp).is_err(), "commitment is mandatory");
+        let mut h = hello.clone();
+        h["v"] = json!(1);
+        assert!(check_hello(&h, &bind, &a.id.peer_id, a.fp, b.fp).is_err(), "version 1");
+        // Wire sizes: the handshake messages are far below 64 KiB.
+        assert!(hello.to_string().len() < 16 * 1024);
+    }
+
+    #[test]
+    fn another_kem_key_does_not_decapsulate_the_shared_secret() {
+        let (b, other) = (side("sha-256 bb"), side("sha-256 cc"));
+        let (ct, ss) = kem::PublicKey::from_bytes(&b.kem_pub).unwrap().encapsulate(&mut rng()).unwrap();
+        assert_eq!(b.kem_sk.decapsulate(&ct).unwrap().as_bytes(), ss.as_bytes());
+        assert_ne!(other.kem_sk.decapsulate(&ct).unwrap().as_bytes(), ss.as_bytes());
     }
 
     #[test]

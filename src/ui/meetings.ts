@@ -9,7 +9,6 @@
  */
 import { type Signal, signal } from "@preact/signals";
 import { parseRoomLink } from "../crypto/room";
-import { forgetLegacyKey, type LegacyOpener, openLegacy } from "./legacy-sealed";
 import { type Sealer, sealerFor } from "./secrets";
 
 export const DURATIONS = [15, 30, 45, 60, 90, 120] as const;
@@ -36,8 +35,6 @@ export interface Meeting {
 const KEY = "veil.meetings.v3";
 /** The list in clear, as earlier versions kept it: sealed into KEY on first read, then removed. */
 const LEGACY_KEY = "veil.meetings.v1";
-/** The list sealed by the previous version under its own device key: sealed again into KEY, then removed. */
-const OLD_SEALED_KEY = "veil.meetings.v2";
 
 export const meetingEnd = (m: Meeting): number => m.start + m.minutes * 60_000;
 
@@ -154,7 +151,6 @@ export function meetingStore(
   storage: MeetingStorage | null,
   now: () => number = Date.now,
   sealer: Sealer = sealerFor(KEY),
-  legacy: LegacyOpener = openLegacy,
 ): MeetingStore {
   const meetings = signal<Meeting[]>([]);
   const saved = signal(storage !== null);
@@ -180,20 +176,10 @@ export function meetingStore(
         older.push(...parseMeetings(clear, now()));
         merged.push(LEGACY_KEY);
       }
-      const oldSealed = storage.getItem(OLD_SEALED_KEY);
-      if (oldSealed !== null) {
-        const opened = await legacy(oldSealed, OLD_SEALED_KEY);
-        if (opened === "gone") merged.push(OLD_SEALED_KEY);
-        else if (opened !== "later") {
-          older.push(...parseMeetings(opened.plain, now()));
-          merged.push(OLD_SEALED_KEY);
-        }
-      }
       if (!merged.length) return stored;
       const list = parseMeetings(JSON.stringify([...stored, ...older]), now());
       try {
         await write(list, merged);
-        forgetLegacyKey(storage);
       } catch {
         // No sealing key yet (storage blocked): keep the old copies until they can be sealed.
       }
@@ -257,8 +243,7 @@ export function followOtherTabs(store: MeetingStore, target: EventTarget): void 
   target.addEventListener("storage", (e) => {
     const key = (e as StorageEvent).key;
     // A null key means the whole storage was cleared.
-    if (key === KEY || key === LEGACY_KEY || key === OLD_SEALED_KEY || key === null)
-      void store.refresh();
+    if (key === KEY || key === LEGACY_KEY || key === null) void store.refresh();
   });
 }
 

@@ -3,18 +3,28 @@
  * frames are flooded to every neighbor with a TTL and de-duplicated, so a
  * room scales to dozens of members without everyone connecting to everyone.
  *
- * Frames are signed by their author's Ed25519 key, whose hash is the author's
- * peer id: a relaying peer can neither forge nor alter a frame, and a replay
- * is dropped (seen-set + timestamp window). Payload confidentiality comes from
- * sender keys (see crypto/senderkeys.ts).
+ * Frames are signed by their author's identity key (composite ML-DSA-87 +
+ * ECDSA P-384, pqbox), whose hash is the author's peer id: a relaying peer can
+ * neither forge nor alter a frame, and a replay is dropped (seen-set +
+ * timestamp window). Payload confidentiality comes from sender keys (see
+ * crypto/senderkeys.ts).
  */
 import { type Bytes, concat, fromB64u, toB64u, utf8 } from "../crypto/bytes";
-import { type Identity, peerIdOf, verifyEd25519 } from "../crypto/session";
+import { sha256 } from "../crypto/pq";
+import { type Identity, peerIdOf, verifyIdentity } from "../crypto/session";
 import { type GossipFrame, type GossipKind, PROTOCOL_VERSION } from "./protocol";
 
 export const DEFAULT_TTL = 10;
 export const MAX_SKEW_MS = 5 * 60_000;
 export const TARGET_DEGREE = 6;
+
+/**
+ * De-duplication key of a frame: a digest of its signature (post-quantum
+ * signatures are 6 KB of base64, too big to keep thousands of as map keys).
+ */
+export function frameKey(sig: string): string {
+  return toB64u(sha256(utf8(sig)).subarray(0, 18));
+}
 
 export function signedBytes(
   f: Pick<GossipFrame, "author" | "kind" | "seq" | "ts" | "body">,
@@ -40,7 +50,7 @@ export class Gossip {
   private seq = 0;
   private readonly seen = new Map<string, number>();
   private readonly inflight = new Map<string, Promise<boolean>>();
-  private readonly ids = new Map<string, string>();
+  private readonly ids = new Map<string, { idPub: string; owner: string }>();
   private readonly now: () => number;
   private readonly ttl: number;
 
@@ -67,48 +77,51 @@ export class Gossip {
       t: "g",
       v: PROTOCOL_VERSION,
       ...unsigned,
-      edPub: toB64u(me.edPub),
+      idPub: toB64u(me.idPub),
       ttl: this.ttl,
       sig: toB64u(sig),
     };
-    this.markSeen(frame.sig);
+    this.markSeen(frameKey(frame.sig));
     for (const n of opts.only ?? this.o.neighbors()) this.o.send(n, frame);
     return frame;
   }
 
   /** Verifies, delivers and forwards. Resolves true if the frame was new and valid. */
   receive(frame: GossipFrame, from: string): Promise<boolean> {
-    const key = frame.sig;
+    const key = frameKey(frame.sig);
     if (this.seen.has(key)) return Promise.resolve(false);
     const pending = this.inflight.get(key);
     // The same frame is arriving from another neighbor: let the first copy decide.
     if (pending) return pending.then(() => false);
-    const p = this.process(frame, from).finally(() => this.inflight.delete(key));
+    const p = this.process(frame, from, key).finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
     return p;
   }
 
-  private async process(frame: GossipFrame, from: string): Promise<boolean> {
+  private async process(frame: GossipFrame, from: string, key: string): Promise<boolean> {
     if (frame.author === this.o.identity.peerId) return false;
     if (Math.abs(this.now() - frame.ts) > MAX_SKEW_MS) return false;
-    let edPub: Bytes;
+    let idPub: Bytes;
     let body: Bytes;
+    let sig: Bytes;
     try {
-      edPub = fromB64u(frame.edPub);
+      idPub = fromB64u(frame.idPub);
       body = fromB64u(frame.body);
+      sig = fromB64u(frame.sig);
     } catch {
       return false;
     }
-    let owner = this.ids.get(frame.edPub);
-    if (!owner) {
-      owner = await peerIdOf(edPub);
-      this.ids.set(frame.edPub, owner);
+    // Keyed by author: a member's key never changes, and the map stays small.
+    let known = this.ids.get(frame.author);
+    if (known?.idPub !== frame.idPub) {
+      known = { idPub: frame.idPub, owner: await peerIdOf(idPub) };
+      if (known.owner === frame.author) this.ids.set(frame.author, known);
     }
-    if (owner !== frame.author) return false;
-    if (!(await verifyEd25519(edPub, fromB64u(frame.sig), signedBytes(frame)))) return false;
+    if (known.owner !== frame.author) return false;
+    if (!(await verifyIdentity(idPub, sig, signedBytes(frame)))) return false;
     // Only now: a forged copy must not be able to shadow the genuine frame.
-    if (this.seen.has(frame.sig)) return false;
-    this.markSeen(frame.sig);
+    if (this.seen.has(key)) return false;
+    this.markSeen(key);
     if (frame.ttl > 1) {
       const fwd: GossipFrame = { ...frame, ttl: frame.ttl - 1 };
       for (const n of this.o.neighbors()) if (n !== from && n !== frame.author) this.o.send(n, fwd);

@@ -4,7 +4,7 @@ import { computeSas, SAS_EMOJIS, type SasParty } from "./sas";
 
 const party = (peerId: string, fingerprint: string): SasParty => ({
   peerId,
-  edPub: randomBytes(32),
+  idPub: randomBytes(64),
   fingerprint,
   nonce: randomBytes(32),
 });
@@ -32,7 +32,7 @@ describe("sas", () => {
     const base = (await computeSas(salt, a, b)).emojis.join("");
     const variants = await Promise.all([
       computeSas(salt, a, { ...b, fingerprint: "sha-256 BB:03" }),
-      computeSas(salt, a, { ...b, edPub: randomBytes(32) }),
+      computeSas(salt, a, { ...b, idPub: randomBytes(64) }),
       computeSas(salt, a, { ...b, nonce: randomBytes(32) }),
       computeSas(salt, { ...a, nonce: randomBytes(32) }, b),
       computeSas(randomBytes(32), a, b),

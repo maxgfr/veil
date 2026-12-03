@@ -42,7 +42,7 @@ export type SignalKind = "hello" | "offer" | "answer" | "bye";
 
 /** Plaintext of an envelope. `to` lives inside the ciphertext: relays never learn who talks to whom. */
 export interface SignalMessage {
-  v: 1;
+  v: 2;
   id: string;
   from: string;
   to?: string;
@@ -52,9 +52,9 @@ export interface SignalMessage {
   sdp?: string;
   /** Distinguishes successive negotiations between the same pair. */
   session?: string;
-  /** Sender's Ed25519 identity key: its hash is `from`. */
-  edPub: string;
-  /** Ed25519 signature over the fields above: proves the sender owns `from`. */
+  /** Sender's identity key (pqbox signing public key, base64url): its hash is `from`. */
+  idPub: string;
+  /** Composite ML-DSA-87 + ECDSA P-384 signature over the fields above: proves the sender owns `from`. */
   sig: string;
 }
 

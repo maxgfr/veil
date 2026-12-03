@@ -4,8 +4,9 @@
  * RoomSignaling layer on top seals/opens envelopes, follows the daily topic
  * rotation (listening on today and yesterday) and filters what is ours.
  */
-import type { RoomSecrets } from "../crypto/room";
+
 import { utcDay } from "../crypto/room";
+import type { RoomSecrets } from "../crypto/secrets";
 import { EnvelopeOpener, type EnvelopeSigner, type Outgoing, sealEnvelope } from "./envelope";
 import { ManualTransport } from "./manual";
 import { DEFAULT_RELAYS, NostrTransport } from "./nostr";
