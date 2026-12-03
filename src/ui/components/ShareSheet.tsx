@@ -1,9 +1,10 @@
 import type { JSX } from "preact";
-import { useState } from "preact/hooks";
+import { useMemo, useRef, useState } from "preact/hooks";
+import { ManualParts, PART_CHARS, splitManual } from "../../signal/manual";
 import type { RoomSession } from "../session";
 import { CopyButton, copyText } from "./CopyButton";
 import { Icon } from "./Icons";
-import { QrCode } from "./QrCode";
+import { QrCode, QrSequence } from "./QrCode";
 import { QrScanner } from "./QrScanner";
 import { Sheet } from "./Sheet";
 
@@ -91,6 +92,13 @@ function ManualConnect(props: { session: RoomSession }): JSX.Element {
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [scanStatus, setScanStatus] = useState("");
+  const collected = useRef(new ManualParts());
+  // Post-quantum signed codes are about 15 KB: more than one QR code holds, so they loop as parts.
+  const parts = useMemo(
+    () => (code && code.code.length > PART_CHARS ? splitManual(code.code) : null),
+    [code?.code],
+  );
 
   const submit = (text: string) => {
     setError(null);
@@ -126,11 +134,19 @@ function ManualConnect(props: { session: RoomSession }): JSX.Element {
               : "Answer code: show it back"}
           </span>
           <div class="qr-wrap">
-            <QrCode
-              value={code.code}
-              label={code.kind === "offer" ? "Invite code" : "Answer code"}
-              size={240}
-            />
+            {parts ? (
+              <QrSequence
+                parts={parts}
+                label={code.kind === "offer" ? "Invite code" : "Answer code"}
+                size={240}
+              />
+            ) : (
+              <QrCode
+                value={code.code}
+                label={code.kind === "offer" ? "Invite code" : "Answer code"}
+                size={240}
+              />
+            )}
           </div>
           <div class="copy-row">
             <textarea
@@ -158,7 +174,7 @@ function ManualConnect(props: { session: RoomSession }): JSX.Element {
           class="input mono code-box"
           rows={3}
           value={input}
-          placeholder="veil1:…"
+          placeholder="veil2:…"
           data-testid="manual-input"
           onInput={(e) => setInput(e.currentTarget.value)}
         />
@@ -178,7 +194,15 @@ function ManualConnect(props: { session: RoomSession }): JSX.Element {
         >
           Connect
         </button>
-        <button type="button" class="btn btn-ghost" onClick={() => setScanning(true)}>
+        <button
+          type="button"
+          class="btn btn-ghost"
+          onClick={() => {
+            collected.current = new ManualParts();
+            setScanStatus("");
+            setScanning(true);
+          }}
+        >
           <Icon name="scan" size={18} />
           Scan
         </button>
@@ -186,9 +210,17 @@ function ManualConnect(props: { session: RoomSession }): JSX.Element {
       {scanning && (
         <QrScanner
           onCancel={() => setScanning(false)}
+          status={scanStatus}
           onResult={(text) => {
+            const whole = collected.current.add(text);
+            if (whole === null) {
+              const { have, total } = collected.current.progress();
+              setScanStatus(total ? `Read ${have} of ${total} parts…` : "");
+              return false;
+            }
             setScanning(false);
-            submit(text);
+            submit(whole);
+            return true;
           }}
         />
       )}

@@ -132,15 +132,15 @@ describe("peer", () => {
     await a.peer.send("file", { binary: utf8("chunk") });
     const frame = {
       t: "g",
-      v: 1,
+      v: 2,
       author: "a".repeat(20),
-      edPub: "x",
+      idPub: "x".repeat(3594),
       kind: "data",
       seq: 0,
       ts: 1,
       ttl: 3,
       body: "",
-      sig: "y",
+      sig: "y".repeat(6306),
     } as const;
     await a.peer.sendGossip(frame);
     await until(() => b.ctrl.length === 1 && b.files.length === 1 && b.gossip.length === 1);

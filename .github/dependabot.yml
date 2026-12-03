@@ -1,0 +1,30 @@
+version: 2
+updates:
+  # The web app (bun.lock): pqbox, @noble/*, llm-connect, preact, tooling.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    groups:
+      pqbox:
+        patterns: ["pqbox"]
+
+  # The CLI (cli/Cargo.lock): pqbox, argon2, webrtc, tokio, ...
+  - package-ecosystem: cargo
+    directory: /cli
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3
+    groups:
+      pqbox:
+        patterns: ["pqbox"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: daily
+    cooldown:
+      default-days: 3

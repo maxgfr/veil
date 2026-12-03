@@ -1,6 +1,6 @@
 /** QR code drawn as SVG elements (no innerHTML: Trusted Types stay strict). */
 import type { JSX } from "preact";
-import { useMemo } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import { encode } from "uqr";
 
 export function QrCode(props: { value: string; label: string; size?: number }): JSX.Element {
@@ -29,5 +29,40 @@ export function QrCode(props: { value: string; label: string; size?: number }): 
       <rect width={path.size} height={path.size} fill="#fff" />
       <path d={path.d} fill="#000" />
     </svg>
+  );
+}
+
+/**
+ * A code too long for one QR code, shown as a loop of QR codes the scanner
+ * collects part by part (in any order, see ManualParts).
+ */
+export function QrSequence(props: {
+  parts: readonly string[];
+  label: string;
+  size?: number;
+  intervalMs?: number;
+}): JSX.Element {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    setI(0);
+    const timer = setInterval(
+      () => setI((n) => (n + 1) % props.parts.length),
+      props.intervalMs ?? 500,
+    );
+    return () => clearInterval(timer);
+  }, [props.parts]);
+  const n = props.parts.length;
+  const index = i % n;
+  return (
+    <div class="stack-sm">
+      <QrCode
+        value={props.parts[index] ?? ""}
+        label={`${props.label}, part ${index + 1} of ${n}`}
+        {...(props.size ? { size: props.size } : {})}
+      />
+      <span class="muted">
+        Part {index + 1} of {n}: keep the camera on it until every part is read.
+      </span>
+    </div>
   );
 }

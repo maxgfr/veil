@@ -228,12 +228,8 @@ impl Names {
                 eprintln!("  direct encrypted link with {}", self.of(peer_id));
                 false
             }
-            RoomEvent::Sas { peer_id, sas: Some(sas) } => {
+            RoomEvent::Sas { peer_id, sas } => {
                 eprintln!("  verify together with {}: {sas}", self.of(peer_id));
-                true
-            }
-            RoomEvent::Sas { peer_id, sas: None } => {
-                eprintln!("  {} uses an older version of Veil: emoji verification unavailable", self.of(peer_id));
                 true
             }
             _ => false,

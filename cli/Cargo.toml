@@ -5,7 +5,7 @@ edition = "2021"
 description = "Command-line client for Veil rooms: send and receive files, and chat, peer-to-peer and end-to-end encrypted"
 license = "MIT"
 repository = "https://github.com/maxgfr/veil"
-rust-version = "1.85"
+rust-version = "1.90"
 
 [[bin]]
 name = "veil"
@@ -19,13 +19,10 @@ bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "io-std", "signal"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-aes-gcm = "0.10"
-hkdf = "0.12"
-sha2 = "0.10"
-pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-hmac = "0.12"
-x25519-dalek = { version = "2", features = ["static_secrets"] }
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+pqbox = "1"
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+rand_core = "0.10"
 k256 = { version = "0.13", features = ["schnorr"] }
 rand = "0.8"
 flate2 = "1"
@@ -37,6 +34,11 @@ base64 = "0.22"
 hex = "0.4"
 anyhow = "1"
 unicode-normalization = "0.1"
+
+# Tests and debug builds run every dependency optimized: unoptimized ML-KEM, ML-DSA, P-384 and
+# Argon2id make the test suite (and a debug binary's handshakes) very slow.
+[profile.dev.package."*"]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

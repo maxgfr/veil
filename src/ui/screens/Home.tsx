@@ -245,10 +245,13 @@ export function Home(props: {
             through the encrypted peer-to-peer mesh.
           </p>
           <p>
-            Every link is encrypted twice: by WebRTC (DTLS) and by Veil's own layer, bound to the
-            room key and to both ends of the connection. Group messages and media frames are
-            encrypted once with a per-member key that rotates when someone leaves. Compare the four
-            emojis with someone to rule out any interception.
+            Every link is encrypted twice: by WebRTC (DTLS, classical) and by Veil's own layer,
+            bound to the room key and to both ends of the connection. Veil's layer is post-quantum:
+            keys are exchanged with ML-KEM-1024 combined with ECDH P-384, members sign with
+            ML-DSA-87 combined with ECDSA P-384 and data is encrypted with XChaCha20-Poly1305 (the
+            pqbox library); a passphrase is stretched with Argon2id. Group messages and, where the
+            browser allows it, media frames are encrypted once with a per-member key that rotates
+            when someone leaves. Compare the four emojis with someone to rule out any interception.
           </p>
           <p>Nothing is stored: close the tab and the conversation is gone.</p>
         </div>

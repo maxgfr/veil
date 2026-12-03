@@ -1,9 +1,10 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import { serveApp } from "../../test/serve";
 import { toHex } from "../crypto/bytes";
-import { deriveRoomSecrets, newRoomKey } from "../crypto/room";
+import { newRoomKey } from "../crypto/room";
+import { deriveRoomSecrets } from "../crypto/secrets";
 import { createIdentity } from "../crypto/session";
-import { decodeManual, encodeManual } from "./manual";
+import { decodeManual, encodeManual, ManualParts, PART_CHARS, splitManual } from "./manual";
 import { RoomSignaling, type SignalConfig } from "./mux";
 import type { SignalMessage, TransportName } from "./types";
 
@@ -80,7 +81,7 @@ describe("room signaling", () => {
     expect(a.s.mux.transports.size).toBe(1);
     await a.s.send({ kind: "offer", sdp: SDP, session: "s1" }, ["manual"]);
     const code = a.codes[0] ?? "";
-    expect(code.startsWith("veil1:")).toBe(true);
+    expect(code.startsWith("veil2:")).toBe(true);
     // Codes survive the line breaks that chat apps and QR readers add.
     expect(b.s.ingestManual(code.replace(/(.{40})/g, "$1\n"))).toBe(true);
     await wait(50);
@@ -136,7 +137,27 @@ describe("room signaling", () => {
     expect(decodeManual(encodeManual("0123456789abcdef0123.abc_-"))).toBe(
       "0123456789abcdef0123.abc_-",
     );
-    expect(decodeManual("veil1:<script>")).toBeNull();
+    expect(decodeManual("veil2:<script>")).toBeNull();
     expect(decodeManual("hello")).toBeNull();
+    expect(decodeManual("veil1:0123456789abcdef0123.abc")).toBeNull();
+  });
+
+  test("a long code splits into QR parts that come back together in any order", () => {
+    const code = encodeManual(`0123456789abcdef0123.${"x".repeat(14_000)}tailTAIL`);
+    const parts = splitManual(code);
+    expect(parts.length).toBe(Math.ceil(code.length / PART_CHARS));
+    for (const p of parts) expect(p.length).toBeLessThan(PART_CHARS + 40);
+    const c = new ManualParts();
+    const shuffled = [...parts].reverse();
+    for (const p of shuffled.slice(0, -1)) expect(c.add(p)).toBeNull();
+    expect(c.add(parts[3] as string)).toBeNull(); // a repeat changes nothing
+    expect(c.progress()).toEqual({ have: parts.length - 1, total: parts.length });
+    expect(c.add(shuffled.at(-1) as string)).toBe(code);
+    // Parts of another code start over; a whole code passes straight through.
+    const other = splitManual(encodeManual(`0123456789abcdef0123.${"y".repeat(3000)}otherEND`));
+    expect(c.add(other[0] as string)).toBeNull();
+    expect(c.progress()).toEqual({ have: 1, total: other.length });
+    expect(c.add(code)).toBe(code);
+    expect(c.add("veil2p:x:9/3:junk")).toBeNull();
   });
 });

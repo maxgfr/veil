@@ -6,8 +6,9 @@
  *  - non-trickle ICE: a description is only sent once gathering completes
  *    (or has found a server-reflexive or relay candidate), so a single
  *    message carries everything,
- *  - an in-band handshake on ctrl that upgrades every channel to a
- *    SecureChannel bound to both DTLS fingerprints (see crypto/session.ts),
+ *  - an in-band handshake on ctrl (signed post-quantum KEM keys, then a
+ *    ciphertext each way) that upgrades every channel to a SecureChannel
+ *    bound to both DTLS fingerprints (see crypto/session.ts),
  *  - after that, renegotiation travels over the encrypted ctrl channel; the
  *    external path (signaling or mesh) is only used to bootstrap and when the
  *    connection is down (ICE restart).
@@ -380,36 +381,51 @@ export class Peer {
         remoteFp: this.remoteFp,
         bindKey: this.o.bindKey,
       });
-      const hello = {
+      const hello: CtrlMessage = {
         t: "hs",
         v: PROTOCOL_VERSION,
-        edPub: toB64u(hs.hello.edPub),
-        xPub: toB64u(hs.hello.xPub),
-        sig: toB64u(hs.hello.sig),
+        idPub: toB64u(hs.hello.idPub),
+        kemPub: toB64u(hs.hello.kemPub),
         commit: toB64u(hs.hello.commit),
-        csig: toB64u(hs.hello.csig),
+        sig: toB64u(hs.hello.sig),
       };
-      // The connection may have been closed while the keys were generated.
-      if (this.state !== "closed" && this.channels.ctrl.readyState === "open") {
-        this.channels.ctrl.send(JSON.stringify(hello));
-      }
+      this.sendClear(hello);
       return hs;
     })();
     return this.handshake;
   }
 
-  private async finishHandshake(msg: CtrlMessage): Promise<void> {
+  /** The handshake's own messages travel in clear text inside DTLS, before any key exists. */
+  private sendClear(msg: CtrlMessage): void {
+    // The connection may have been closed while the keys were generated.
+    if (this.state !== "closed" && this.channels.ctrl?.readyState === "open")
+      this.channels.ctrl.send(JSON.stringify(msg));
+  }
+
+  /** The peer's hello: check it, and send back a KEM ciphertext to its key. */
+  private async acceptHello(msg: CtrlMessage): Promise<void> {
     if (msg.t !== "hs" || this.secure) return;
     try {
       const hs = await this.startHandshake();
-      const session = await hs.finish({
-        edPub: fromB64u(msg.edPub),
-        xPub: fromB64u(msg.xPub),
+      const ct = await hs.accept({
+        idPub: fromB64u(msg.idPub),
+        kemPub: fromB64u(msg.kemPub),
+        commit: fromB64u(msg.commit),
         sig: fromB64u(msg.sig),
-        ...(msg.commit && msg.csig
-          ? { commit: fromB64u(msg.commit), csig: fromB64u(msg.csig) }
-          : {}),
       });
+      this.sendClear({ t: "kem", ct: toB64u(ct) });
+    } catch (err) {
+      this.log(err);
+      this.close("handshake failed");
+    }
+  }
+
+  /** The peer's ciphertext (after its hello): the session is up. */
+  private async finishHandshake(msg: CtrlMessage): Promise<void> {
+    if (msg.t !== "kem" || this.secure || this.state === "closed") return;
+    try {
+      const hs = await this.startHandshake();
+      const session = await hs.finish(fromB64u(msg.ct));
       const labels = Object.keys(CHANNELS) as ChannelLabel[];
       const chans = await Promise.all(labels.map((l) => session.channel(l)));
       labels.forEach((l, i) => {
@@ -419,8 +435,7 @@ export class Peer {
       this.lastHeard = Date.now();
       this.setState("connected");
       // The peer has committed to its SAS nonce (in its hello): ours can be revealed now.
-      if (session.sas.remoteCommit)
-        void this.sendCtrl({ t: "sas", nonce: toB64u(session.sas.nonce) });
+      void this.sendCtrl({ t: "sas", nonce: toB64u(session.sas.nonce) });
     } catch (err) {
       this.log(err);
       this.close("handshake failed");
@@ -434,7 +449,7 @@ export class Peer {
     if (this.state === "reconnecting" && this.pc.connectionState === "connected")
       this.setState("connected");
     if (typeof data === "string") {
-      // The only cleartext message (inside DTLS) is the handshake hello.
+      // The only cleartext messages (inside DTLS) are the handshake's hello and ciphertext.
       if (label !== "ctrl" || this.secure) return;
       let parsed: unknown;
       try {
@@ -443,7 +458,8 @@ export class Peer {
         return;
       }
       const msg = decodeCtrl(parsed);
-      if (msg?.t === "hs") this.rx.ctrl = this.rx.ctrl.then(() => this.finishHandshake(msg));
+      if (msg?.t === "hs") this.rx.ctrl = this.rx.ctrl.then(() => this.acceptHello(msg));
+      else if (msg?.t === "kem") this.rx.ctrl = this.rx.ctrl.then(() => this.finishHandshake(msg));
       return;
     }
     const buf = bytes(data);

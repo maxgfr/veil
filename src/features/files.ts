@@ -9,13 +9,16 @@
  *    System Access picker, else OPFS, else an in-memory Blob as a last
  *    resort), so neither side ever holds the whole file in memory.
  *  - Flow control: at most WINDOW chunks in flight until acknowledged.
- *  - Integrity: SHA-256 per chunk, plus an incremental SHA-256 of the whole
- *    file compared at the end.
+ *  - Integrity: SHA-256 per chunk (pqbox), plus an incremental SHA-256 of the
+ *    whole file compared at the end (@noble/hashes: pqbox's JavaScript API
+ *    hashes in one go, and the file is never held whole). Both travel inside
+ *    the authenticated pqbox channel.
  *  - Resume: if the link drops, the receiver asks again from the last chunk
  *    it wrote.
  */
 import { sha256 as nobleSha256 } from "@noble/hashes/sha2.js";
-import { type Bytes, equalBytes, randomBytes, sha256, toB64u, toHex } from "../crypto/bytes";
+import { type Bytes, equalBytes, randomBytes, toB64u, toHex } from "../crypto/bytes";
+import { sha256 } from "../crypto/pq";
 import {
   type AppMessage,
   decodeChunk,
@@ -214,7 +217,7 @@ export class Files {
         out.hasher.update(data);
         out.hashed++;
       }
-      const frame = encodeChunk({ id: pub.id, index: i, hash: await sha256(data), data });
+      const frame = encodeChunk({ id: pub.id, index: i, hash: sha256(data), data });
       if (!alive()) return;
       await peer.send("file", { binary: frame });
       st.sent = i + 1;
@@ -449,7 +452,7 @@ export class Files {
     if (!inc.sink || (p.state !== "receiving" && p.state !== "waiting")) return;
     // Duplicates after a resume are ignored; the channel is ordered, so gaps cannot happen.
     if (index !== p.next) return;
-    if (!equalBytes(await sha256(data), hash)) {
+    if (!equalBytes(sha256(data), hash)) {
       await this.fail(inc, "failed", "A chunk was corrupted");
       return;
     }

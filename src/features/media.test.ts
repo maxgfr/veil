@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { randomBytes } from "../crypto/bytes";
+import { AEAD_OVERHEAD } from "../crypto/pq";
 import type { SenderKeys } from "../crypto/senderkeys";
 import type { Peer } from "../mesh/peer";
 import type { MediaState } from "../mesh/protocol";
@@ -7,15 +8,9 @@ import type { ScreenQuality } from "../ui/settings";
 import { clearBytes, decryptFrame, encryptFrame, TRAILER_BYTES } from "../workers/e2ee-worker";
 import { Media, mediaKey, pickVideoSources, SCREEN_PROFILES, videoBudget } from "./media";
 
-const aes = async (raw: Uint8Array) =>
-  crypto.subtle.importKey("raw", new Uint8Array(raw), { name: "AES-GCM" }, false, [
-    "encrypt",
-    "decrypt",
-  ]);
-
 describe("media E2EE frames", () => {
   test("encrypt/decrypt round-trip keeps the codec header in the clear", async () => {
-    const key = await aes(randomBytes(32));
+    const key = randomBytes(32);
     for (const [kind, isKey] of [
       ["video", true],
       ["video", false],
@@ -24,7 +19,7 @@ describe("media E2EE frames", () => {
       const frame = randomBytes(1200);
       const clear = clearBytes(kind, isKey);
       const enc = new Uint8Array(await encryptFrame(frame.slice().buffer, clear, key, 42));
-      expect(enc.length).toBe(frame.length + 16 + TRAILER_BYTES);
+      expect(enc.length).toBe(frame.length + AEAD_OVERHEAD + TRAILER_BYTES);
       expect(enc.subarray(0, clear)).toEqual(frame.subarray(0, clear));
       expect(enc.subarray(clear, clear + 32)).not.toEqual(frame.subarray(clear, clear + 32));
       const dec = await decryptFrame(enc.buffer, clear, (id) => (id === 42 ? key : undefined));
@@ -33,8 +28,8 @@ describe("media E2EE frames", () => {
   });
 
   test("tampered frames, wrong keys and unknown key ids are dropped", async () => {
-    const key = await aes(randomBytes(32));
-    const other = await aes(randomBytes(32));
+    const key = randomBytes(32);
+    const other = randomBytes(32);
     const enc = new Uint8Array(await encryptFrame(randomBytes(500).buffer, 3, key, 7));
     expect(await decryptFrame(enc.buffer, 3, () => other)).toBeNull();
     expect(await decryptFrame(enc.buffer, 3, () => undefined)).toBeNull();
@@ -45,7 +40,7 @@ describe("media E2EE frames", () => {
   });
 
   test("tiny frames (shorter than the clear header) still round-trip", async () => {
-    const key = await aes(randomBytes(32));
+    const key = randomBytes(32);
     const frame = randomBytes(2);
     const enc = await encryptFrame(frame.slice().buffer, 10, key, 1);
     // The receiver bounds the clear prefix by the payload length, exactly like the sender.

@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { decodeApp, decodePresence } from "./protocol";
+import { decodeApp, decodeCtrl, decodePresence, type GossipFrame, rosterBatches } from "./protocol";
 
 const presence = (media: Record<string, unknown>) => ({
   nick: "ada",
-  xPub: "AAAA",
+  kemPub: "A".repeat(2228),
   media: { audio: true, video: false, screen: false, ...media },
   links: [],
   joinedAt: 1,
@@ -87,5 +87,55 @@ describe("decodePresence screenStream", () => {
     expect(decodePresence(presence({ screenStream: 5 }))).toBeNull();
     expect(decodePresence(presence({ screenStream: "short" }))).toBeNull();
     expect(decodePresence(presence({ screenStream: "{bad id here}" }))).toBeNull();
+  });
+});
+
+describe("post-quantum message shapes", () => {
+  test("a presence with a short (pre-v2) key is rejected", () => {
+    expect(decodePresence({ ...presence({}), kemPub: "AAAA" })).toBeNull();
+  });
+
+  test("a handshake hello needs every field at its exact size and the current version", () => {
+    const hello = {
+      t: "hs" as const,
+      v: 2,
+      idPub: "A".repeat(3594),
+      kemPub: "A".repeat(2228),
+      commit: "A".repeat(43),
+      sig: "A".repeat(6306),
+    };
+    expect(decodeCtrl(hello)).toEqual(hello);
+    expect(decodeCtrl({ ...hello, v: 1 })).toBeNull();
+    expect(decodeCtrl({ ...hello, sig: "A".repeat(86) })).toBeNull();
+    const { commit: _c, ...noCommit } = hello;
+    expect(decodeCtrl(noCommit)).toBeNull();
+    expect(decodeCtrl({ t: "kem", ct: "A".repeat(2228) })).toEqual({
+      t: "kem",
+      ct: "A".repeat(2228),
+    });
+    expect(decodeCtrl({ t: "kem", ct: "A".repeat(100) })).toBeNull();
+  });
+
+  test("roster snapshots are split so every message stays small", () => {
+    const frame = (i: number): GossipFrame => ({
+      t: "g",
+      v: 2,
+      author: i.toString(16).padStart(20, "0"),
+      idPub: "A".repeat(3594),
+      kind: "presence",
+      seq: i,
+      ts: 1,
+      ttl: 10,
+      body: "B".repeat(4000),
+      sig: "C".repeat(6306),
+    });
+    const frames = Array.from({ length: 20 }, (_, i) => frame(i));
+    const batches = rosterBatches(frames);
+    expect(batches.flat()).toEqual(frames);
+    for (const b of batches) {
+      expect(b.length).toBeGreaterThan(0);
+      expect(JSON.stringify({ t: "roster", frames: b }).length).toBeLessThanOrEqual(48 * 1024);
+    }
+    expect(rosterBatches([])).toEqual([]);
   });
 });

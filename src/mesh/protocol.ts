@@ -9,9 +9,24 @@
  *   file  file transfer control + binary chunks
  */
 import { type Bytes, concat, fromUtf8, utf8 } from "../crypto/bytes";
+import {
+  b64uLength,
+  KEM_PUBLIC_KEY_BYTES,
+  SIGN_PUBLIC_KEY_BYTES,
+  SIGNATURE_BYTES,
+} from "../crypto/pq";
 import { isPeerId } from "../crypto/session";
 
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+
+/** base64url lengths of the pqbox-max objects carried in messages. */
+const ID_PUB = b64uLength(SIGN_PUBLIC_KEY_BYTES);
+const SIG = b64uLength(SIGNATURE_BYTES);
+const KEM_PUB = b64uLength(KEM_PUBLIC_KEY_BYTES);
+/** A KEM ciphertext is as long as a KEM public key in pqbox-max. */
+const KEM_CT = KEM_PUB;
+/** A sealed sender key: 1711 bytes of sealed-box overhead plus about 70 of framing and key. */
+const MAX_WRAP = 4096;
 export const CHANNELS = { ctrl: 0, chat: 1, file: 2 } as const;
 export type ChannelLabel = keyof typeof CHANNELS;
 
@@ -25,11 +40,13 @@ const isB64 = (x: unknown, max = 4096): x is string => isStr(x, max) && B64U.tes
 const isInt = (x: unknown, min = 0, max = Number.MAX_SAFE_INTEGER): x is number =>
   typeof x === "number" && Number.isInteger(x) && x >= min && x <= max;
 const isId = (x: unknown): x is string => isStr(x, 64) && /^[A-Za-z0-9_-]{8,64}$/.test(x);
+const isExactB64 = (x: unknown, len: number): x is string => isB64(x, len) && x.length === len;
 
 // ── ctrl ────────────────────────────────────────────────────────────────────
 
 export type CtrlMessage =
-  | { t: "hs"; v: number; edPub: string; xPub: string; sig: string; commit?: string; csig?: string }
+  | { t: "hs"; v: number; idPub: string; kemPub: string; commit: string; sig: string }
+  | { t: "kem"; ct: string }
   | { t: "sas"; nonce: string }
   | { t: "sdp"; type: "offer" | "answer"; sdp: string }
   | { t: "ping"; ts: number }
@@ -41,24 +58,17 @@ export type CtrlMessage =
 export function decodeCtrl(x: unknown): CtrlMessage | null {
   if (!isObj(x)) return null;
   switch (x.t) {
-    case "hs": {
-      if (!isInt(x.v) || !isB64(x.edPub, 64) || !isB64(x.xPub, 64) || !isB64(x.sig, 128))
-        return null;
-      const hs: Extract<CtrlMessage, { t: "hs" }> = {
-        t: "hs",
-        v: x.v,
-        edPub: x.edPub,
-        xPub: x.xPub,
-        sig: x.sig,
-      };
-      // The SAS commitment (32 bytes) and its signature (64 bytes) come together or not at all.
-      if (x.commit !== undefined || x.csig !== undefined) {
-        if (!isB64(x.commit, 43) || x.commit.length !== 43 || !isB64(x.csig, 86)) return null;
-        hs.commit = x.commit;
-        hs.csig = x.csig;
-      }
-      return hs;
-    }
+    case "hs":
+      return isInt(x.v) &&
+        x.v === PROTOCOL_VERSION &&
+        isExactB64(x.idPub, ID_PUB) &&
+        isExactB64(x.kemPub, KEM_PUB) &&
+        isExactB64(x.commit, 43) &&
+        isExactB64(x.sig, SIG)
+        ? { t: "hs", v: x.v, idPub: x.idPub, kemPub: x.kemPub, commit: x.commit, sig: x.sig }
+        : null;
+    case "kem":
+      return isExactB64(x.ct, KEM_CT) ? { t: "kem", ct: x.ct } : null;
     case "sas":
       return isB64(x.nonce, 43) && x.nonce.length === 43 ? { t: "sas", nonce: x.nonce } : null;
     case "sdp":
@@ -82,6 +92,32 @@ export function decodeCtrl(x: unknown): CtrlMessage | null {
   }
 }
 
+/** Largest roster message: post-quantum keys and signatures make each frame 10-20 KB. */
+export const MAX_ROSTER_BYTES = 48 * 1024;
+
+/**
+ * Splits a roster snapshot into messages that each stay under MAX_ROSTER_BYTES
+ * of JSON (a DataChannel message must stay under 64 KiB, encryption included).
+ */
+export function rosterBatches(frames: readonly GossipFrame[]): GossipFrame[][] {
+  const out: GossipFrame[][] = [];
+  let batch: GossipFrame[] = [];
+  let size = 0;
+  const overhead = JSON.stringify({ t: "roster", frames: [] }).length;
+  for (const f of frames) {
+    const n = JSON.stringify(f).length + 1;
+    if (batch.length && overhead + size + n > MAX_ROSTER_BYTES) {
+      out.push(batch);
+      batch = [];
+      size = 0;
+    }
+    batch.push(f);
+    size += n;
+  }
+  if (batch.length) out.push(batch);
+  return out;
+}
+
 // ── chat: gossip frames ─────────────────────────────────────────────────────
 
 export type GossipKind = "presence" | "bye" | "skey" | "data" | "sig";
@@ -92,7 +128,8 @@ export interface GossipFrame {
   t: "g";
   v: number;
   author: string;
-  edPub: string;
+  /** The author's identity key (pqbox signing public key): its hash is `author`. */
+  idPub: string;
   kind: GossipKind;
   seq: number;
   ts: number;
@@ -104,7 +141,7 @@ export interface GossipFrame {
 export function decodeGossip(x: unknown): GossipFrame | null {
   if (!isObj(x) || x.t !== "g") return null;
   if (!isInt(x.v) || x.v !== PROTOCOL_VERSION) return null;
-  if (!isPeerId(x.author) || !isB64(x.edPub, 64) || !isB64(x.sig, 128)) return null;
+  if (!isPeerId(x.author) || !isExactB64(x.idPub, ID_PUB) || !isExactB64(x.sig, SIG)) return null;
   if (!GOSSIP_KINDS.includes(x.kind as GossipKind)) return null;
   if (!isInt(x.seq) || !isInt(x.ts) || !isInt(x.ttl, 0, 32) || !isB64(x.body, MAX_JSON))
     return null;
@@ -112,7 +149,7 @@ export function decodeGossip(x: unknown): GossipFrame | null {
     t: "g",
     v: x.v,
     author: x.author,
-    edPub: x.edPub,
+    idPub: x.idPub,
     kind: x.kind as GossipKind,
     seq: x.seq,
     ts: x.ts,
@@ -135,7 +172,8 @@ export interface MediaState {
 /** Presence body (plaintext inside the mesh; every hop is pairwise-encrypted). */
 export interface Presence {
   nick: string;
-  xPub: string;
+  /** The author's static KEM public key for the session: sender keys and routed offers are sealed to it. */
+  kemPub: string;
   media: MediaState;
   links: string[];
   joinedAt: number;
@@ -153,7 +191,8 @@ export interface Presence {
 const isCap = (v: unknown): v is string => isStr(v, 24) && /^[a-z0-9-]+$/.test(v);
 
 export function decodePresence(x: unknown): Presence | null {
-  if (!isObj(x) || !isStr(x.nick, 64) || !isB64(x.xPub, 64) || !isInt(x.joinedAt)) return null;
+  if (!isObj(x) || !isStr(x.nick, 64) || !isExactB64(x.kemPub, KEM_PUB) || !isInt(x.joinedAt))
+    return null;
   const m = x.media;
   if (
     !isObj(m) ||
@@ -166,7 +205,7 @@ export function decodePresence(x: unknown): Presence | null {
   if (!Array.isArray(x.links) || x.links.length > 256 || !x.links.every(isPeerId)) return null;
   const out: Presence = {
     nick: x.nick,
-    xPub: x.xPub,
+    kemPub: x.kemPub,
     media: { audio: m.audio, video: m.video, screen: m.screen },
     links: x.links,
     joinedAt: x.joinedAt,
@@ -198,34 +237,31 @@ export function decodePresence(x: unknown): Presence | null {
   return out;
 }
 
-/** Sender-key distribution: the new key wrapped for each recipient. */
+/** Sender-key distribution: the new key sealed for each recipient (some of them per frame). */
 export interface SkeyBody {
   keyId: number;
-  xPub: string;
   wraps: Record<string, string>;
 }
 
 export function decodeSkey(x: unknown): SkeyBody | null {
-  if (!isObj(x) || !isInt(x.keyId, 0, 0xffffffff) || !isB64(x.xPub, 64) || !isObj(x.wraps))
-    return null;
+  if (!isObj(x) || !isInt(x.keyId, 0, 0xffffffff) || !isObj(x.wraps)) return null;
   const wraps: Record<string, string> = {};
   for (const [k, v] of Object.entries(x.wraps)) {
-    if (!isPeerId(k) || !isB64(v, 256)) return null;
+    if (!isPeerId(k) || !isB64(v, MAX_WRAP)) return null;
     wraps[k] = v;
   }
-  return { keyId: x.keyId, xPub: x.xPub, wraps };
+  return { keyId: x.keyId, wraps };
 }
 
-/** Mesh-routed signaling, encrypted to the recipient's static X25519 key. */
+/** Mesh-routed signaling, sealed (pqbox sealed box) to the recipient's static KEM key. */
 export interface SigBody {
   to: string;
-  xPub: string;
   ct: string;
 }
 
 export function decodeSigBody(x: unknown): SigBody | null {
-  if (!isObj(x) || !isPeerId(x.to) || !isB64(x.xPub, 64) || !isB64(x.ct, 131072)) return null;
-  return { to: x.to, xPub: x.xPub, ct: x.ct };
+  if (!isObj(x) || !isPeerId(x.to) || !isB64(x.ct, 131072)) return null;
+  return { to: x.to, ct: x.ct };
 }
 
 export interface RoutedSignal {

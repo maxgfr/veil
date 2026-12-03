@@ -6,17 +6,26 @@
  * everything else happens inside the mesh:
  *  - presence frames are gossiped (signed), so everyone learns the roster;
  *  - new links are negotiated with offers/answers *routed through the mesh*,
- *    encrypted to the target's static X25519 key;
+ *    sealed (pqbox sealed box) to the target's static KEM key;
  *  - renegotiation (media) goes over the link's own encrypted ctrl channel.
  * One connected member is therefore enough to bring a newcomer in.
  *
  * Application messages are encrypted once with our sender key and flooded.
  * The key is rotated when a member leaves, and every 10 min / 10k messages.
  */
-import { open, seal } from "../crypto/aead";
-import { type Bytes, fromB64u, fromUtf8, randomBytes, toB64u, utf8 } from "../crypto/bytes";
-import { deriveRoomSecrets, type RoomSecrets } from "../crypto/room";
+import {
+  type Bytes,
+  concat,
+  equalBytes,
+  fromB64u,
+  fromUtf8,
+  randomBytes,
+  toB64u,
+  utf8,
+} from "../crypto/bytes";
+import { sealTo } from "../crypto/pq";
 import { computeSas, type Sas } from "../crypto/sas";
+import { deriveRoomSecrets, type RoomSecrets } from "../crypto/secrets";
 import { SenderKeys } from "../crypto/senderkeys";
 import { createIdentity, type Identity } from "../crypto/session";
 import {
@@ -41,6 +50,7 @@ import {
   type MediaState,
   type Presence,
   type RoutedSignal,
+  rosterBatches,
 } from "./protocol";
 
 export const PRESENCE_MS = 10_000;
@@ -56,8 +66,10 @@ export interface Member {
   e2ee: boolean;
   /** Optional features the member announced ("screen-track"). */
   caps: readonly string[];
-  edPub: Bytes;
-  xPub: Bytes;
+  /** Identity key (pqbox signing public key). */
+  idPub: Bytes;
+  /** Static KEM key for the session (pqbox), to seal sender keys and routed offers to. */
+  kemPub: Bytes;
   media: MediaState;
   joinedAt: number;
   lastSeen: number;
@@ -83,7 +95,7 @@ export interface RoomOptions {
   e2ee?: boolean;
   /** Advertised in presence: optional features this client supports. */
   caps?: string[];
-  /** Test hook: pre-derived secrets (skips PBKDF2). */
+  /** Test hook: pre-derived secrets (skips Argon2id). */
   secrets?: RoomSecrets;
 }
 
@@ -122,6 +134,11 @@ interface PendingData {
   frame: GossipFrame;
   body: Bytes;
   at: number;
+}
+
+/** The sealed plaintext of a routed offer/answer starts with who sealed it for whom. */
+function routedPrefix(from: string, to: string): Bytes {
+  return utf8(`veil/sig/v2|${from}|${to}|`);
 }
 
 export class Room {
@@ -201,7 +218,7 @@ export class Room {
       createIdentity(),
       o.secrets ? Promise.resolve(o.secrets) : deriveRoomSecrets(o.roomKey, o.passphrase),
     ]);
-    const keys = await SenderKeys.create(identity, secrets.bindKey);
+    const keys = await SenderKeys.create(identity);
     return new Room(identity, secrets, keys, o, events);
   }
 
@@ -357,13 +374,11 @@ export class Room {
 
   /**
    * The emojis to compare with a directly linked member. Null without a link
-   * (or while its nonce is on the way); "outdated" for a member whose version
-   * predates the SAS commitment, since its emojis would prove nothing.
+   * (or while its nonce is on the way).
    */
-  async sas(peerId: string): Promise<Sas | "outdated" | null> {
+  async sas(peerId: string): Promise<Sas | null> {
     const s = this.peers.get(peerId)?.secure;
     if (!s) return null;
-    if (!s.sas.remoteCommit) return "outdated";
     let timer: ReturnType<typeof setTimeout> | undefined;
     const nonce = await Promise.race([
       s.remoteSasNonce,
@@ -377,11 +392,11 @@ export class Room {
       this.secrets.sasSalt,
       {
         peerId: this.peerId,
-        edPub: this.identity.edPub,
+        idPub: this.identity.idPub,
         fingerprint: s.localFp,
         nonce: s.sas.nonce,
       },
-      { peerId, edPub: s.remoteEdPub, fingerprint: s.remoteFp, nonce },
+      { peerId, idPub: s.remoteIdPub, fingerprint: s.remoteFp, nonce },
     );
   }
 
@@ -493,10 +508,11 @@ export class Room {
   private onLinkUp(peer: Peer): void {
     if (this.linked.has(peer)) return;
     this.linked.add(peer);
-    // Hand the newcomer a snapshot of the roster (original signed frames, verified on arrival).
+    // Hand the newcomer a snapshot of the roster (original signed frames, verified on arrival),
+    // a few frames per message: post-quantum signatures make each one 10-20 KB.
     const frames = [...this.presenceFrames.values()];
     if (this.ownPresence) frames.push(this.ownPresence);
-    void peer.sendCtrl({ t: "roster", frames });
+    for (const batch of rosterBatches(frames)) void peer.sendCtrl({ t: "roster", frames: batch });
     void this.publishPresence();
     // A new direct link may heal a partition: make sure that member can read us.
     if (this.members.has(peer.remoteId)) void this.sendKeyTo(peer.remoteId);
@@ -621,9 +637,13 @@ export class Room {
   private async sendRouted(to: string, msg: RoutedSignal): Promise<void> {
     const m = this.members.get(to);
     if (!m) return;
-    const key = await this.keys.pairs.get(to, m.xPub, "sig");
-    const ct = await seal(key, utf8(JSON.stringify(msg)), utf8(`veil/sig/v1|${this.peerId}|${to}`));
-    const body = { to, xPub: this.keys.xPub, ct: toB64u(ct) };
+    let ct: Bytes;
+    try {
+      ct = sealTo(m.kemPub, concat(routedPrefix(this.peerId, to), utf8(JSON.stringify(msg))));
+    } catch {
+      return;
+    }
+    const body = { to, ct: toB64u(ct) };
     await this.gossip.publish("sig", utf8(JSON.stringify(body)));
   }
 
@@ -632,13 +652,11 @@ export class Room {
     if (!body || body.to !== this.peerId) return;
     let msg: RoutedSignal | null;
     try {
-      const key = await this.keys.pairs.get(author, fromB64u(body.xPub), "sig");
-      const plain = await open(
-        key,
-        fromB64u(body.ct),
-        utf8(`veil/sig/v1|${author}|${this.peerId}`),
-      );
-      msg = decodeRoutedSignal(JSON.parse(fromUtf8(plain)));
+      const plain = this.keys.openSealed(fromB64u(body.ct));
+      // The sealed box is anonymous: the prefix names who sealed it for whom (the frame is signed).
+      const prefix = routedPrefix(author, this.peerId);
+      if (!equalBytes(plain.subarray(0, prefix.length), prefix)) return;
+      msg = decodeRoutedSignal(JSON.parse(fromUtf8(plain.subarray(prefix.length))));
     } catch {
       return;
     }
@@ -693,9 +711,9 @@ export class Room {
     if (prev && prev.ts > frame.ts) return;
     this.presenceFrames.set(author, frame);
     const isNew = !this.members.has(author);
-    let xPub: Bytes;
+    let kemPub: Bytes;
     try {
-      xPub = fromB64u(p.xPub);
+      kemPub = fromB64u(p.kemPub);
     } catch {
       return;
     }
@@ -704,8 +722,8 @@ export class Room {
       nick: p.nick.trim().slice(0, 40) || "Guest",
       e2ee: p.e2ee ?? false,
       caps: p.caps ?? [],
-      edPub: fromB64u(frame.edPub),
-      xPub,
+      idPub: fromB64u(frame.idPub),
+      kemPub,
       media: p.media,
       joinedAt: p.joinedAt,
       lastSeen: Date.now(),
@@ -730,8 +748,8 @@ export class Room {
     const last = this.lastKeyResend.get(peerId) ?? 0;
     if (Date.now() - last < 2000) return;
     this.lastKeyResend.set(peerId, Date.now());
-    const wrapped = await this.keys.wrap([{ peerId, xPub: m.xPub }]);
-    await this.gossip.publish("skey", utf8(JSON.stringify(wrapped)));
+    for (const wrapped of await this.keys.wrap([{ peerId, kemPub: m.kemPub }]))
+      await this.gossip.publish("skey", utf8(JSON.stringify(wrapped)));
   }
 
   private async onData(frame: GossipFrame, body: Bytes): Promise<void> {
@@ -791,7 +809,7 @@ export class Room {
     if (this.stopped) return;
     const presence: Presence = {
       nick: this.nick,
-      xPub: this.keys.xPub,
+      kemPub: this.keys.kemPub,
       media: this.media,
       links: this.readyIds(),
       joinedAt: this.joinedAt,
@@ -836,9 +854,10 @@ export class Room {
     await this.keys.rotate();
     const recipients = [...this.members.values()]
       .filter((m) => !this.blocked.has(m.peerId))
-      .map((m) => ({ peerId: m.peerId, xPub: m.xPub }));
-    const wrapped = await this.keys.wrap(recipients);
-    await this.gossip.publish("skey", utf8(JSON.stringify(wrapped)));
+      .map((m) => ({ peerId: m.peerId, kemPub: m.kemPub }));
+    // One frame per batch of recipients, so each stays a small DataChannel message.
+    for (const wrapped of await this.keys.wrap(recipients))
+      await this.gossip.publish("skey", utf8(JSON.stringify(wrapped)));
     this.events.keys?.();
   }
 

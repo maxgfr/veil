@@ -7,7 +7,7 @@
  * anything changes, and reads plain fields from here.
  */
 import { signal } from "@preact/signals";
-import { sha256 } from "../crypto/bytes";
+import { sha256 } from "../crypto/pq";
 import { SAS_EMOJIS, type Sas } from "../crypto/sas";
 import { Chat, type ChatMessage } from "../features/chat";
 import {
@@ -217,7 +217,7 @@ export class RoomSession {
         clockSkew: (offset) => session?.onClockSkew(offset),
       },
     );
-    const digest = await sha256(room.secrets.sasSalt);
+    const digest = sha256(room.secrets.sasSalt);
     const badge: Sas = { emojis: [], names: [] };
     for (const b of digest.subarray(0, 3)) {
       const e = SAS_EMOJIS[b & 63] as readonly [string, string];
@@ -478,7 +478,7 @@ export class RoomSession {
     if (open) this.unread.value = 0;
   }
 
-  async sas(peerId: string): Promise<Sas | "outdated" | null> {
+  async sas(peerId: string): Promise<Sas | null> {
     return this.room.sas(peerId);
   }
 

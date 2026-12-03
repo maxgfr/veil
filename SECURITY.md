@@ -7,51 +7,105 @@ each party can and cannot learn, and the known limits.
 Report a vulnerability privately through
 [GitHub security advisories](https://github.com/maxgfr/veil/security/advisories/new).
 
+## Cryptography
+
+Every cryptographic operation of Veil's own layer, in the web app and in the
+CLI, goes through [pqbox](https://github.com/maxgfr/pqbox) 1.x (a Rust core,
+compiled to WebAssembly for the browser) and its default suite `pqbox-max`.
+Its hybrids stay secure as long as either half holds:
+
+| Purpose | Algorithm |
+|---|---|
+| Key exchange, sealed boxes | ML-KEM-1024 (FIPS 203) + ECDH P-384, combined with SHA3-256 |
+| Signatures | Composite ML-DSA-87 (FIPS 204) + ECDSA P-384: both must verify |
+| Encryption | XChaCha20-Poly1305 (192-bit random nonces) |
+| Key derivation, MAC, hashing | HKDF-SHA-256, HMAC-SHA-256, SHA-256 |
+| Room passphrase | Argon2id, 64 MiB, 3 passes, 1 lane |
+
+What stays classical, because the protocol underneath imposes it or pqbox
+cannot do it:
+
+- **DTLS** (WebRTC) and **DTLS-SRTP** for media, and **TLS** to relays and
+  trackers. Veil's own post-quantum layer runs on top of DTLS for everything
+  but media frames in browsers without Encoded Transforms.
+- **Nostr event signatures** (BIP-340 Schnorr over secp256k1, SHA-256 event
+  ids, NIP-01). The Nostr keys are throwaway; the content they sign is an
+  envelope already sealed and signed with pqbox.
+- **Stored meetings and TURN password**: llm-connect's `sealedStore`, AES-256-GCM
+  under a non-extractable WebCrypto key (see Browser hardening). A key that the
+  browser never hands to JavaScript is the point, and pqbox, running in
+  WebAssembly, cannot hold one.
+- **The passphrase's Argon2id** comes from `@noble/hashes` in the browser and
+  RustCrypto `argon2` in the CLI (same parameters, same output): pqbox 1.0
+  only exposes Argon2id as password hashing with a random salt, while every
+  member must derive the same key from the same passphrase. It moves to pqbox
+  once pqbox exposes Argon2id as a key-derivation function.
+- **Whole-file SHA-256** in the browser (`@noble/hashes`, incremental): an
+  integrity checksum inside the encrypted channel, comparable with
+  `sha256sum`. Per-chunk hashes come from pqbox.
+
 ## Keys
 
 - **Room key**: 256 random bits in the link's `#fragment`. Fragments are never
   sent in HTTP requests, so GitHub Pages does not receive it.
-- **Passphrase** (optional): stretched with PBKDF2-SHA256 (600,000 iterations)
-  and mixed into the room key with HKDF. A link without the passphrase is useless.
-- From these, HKDF-SHA256 derives:
+- **Passphrase** (optional): stretched with Argon2id and mixed into the room
+  key with HKDF. A link without the passphrase is useless.
+- From these, HKDF-SHA-256 derives:
   - a **topic** that changes every UTC day (used to find each other),
-  - **sigKey**, an AES-256-GCM key sealing signaling envelopes,
+  - **sigKey**, an XChaCha20-Poly1305 key sealing signaling envelopes,
   - a **bind key** that ties every pairwise session to the room,
   - a **SAS salt** for the verification emojis.
-- Every member has an **ephemeral Ed25519 identity** for the session. Its peer
-  id is a hash of the public key, so ids cannot be claimed by someone else.
+- Every member has an **ephemeral identity** for the session: an ML-DSA-87 +
+  ECDSA P-384 signing key. Its peer id is a hash of the public key, so ids
+  cannot be claimed by someone else.
+- Every member also has a **static KEM key** for the session (ML-KEM-1024 +
+  ECDH P-384), announced in its signed presence, to which the others seal
+  their sender keys and mesh-routed offers.
 
 ## Layers
 
 1. **Signaling envelopes** (offers, answers, hellos) are compressed, then sealed with
    sigKey; the AAD binds the topic and the sender. The recipient is inside the
-   ciphertext. Envelopes older than 120 s, from the future, or replayed are
-   rejected. Because the SDP (with its DTLS fingerprint) is authenticated, a
-   relay or tracker cannot substitute itself in the connection.
+   ciphertext, and every envelope is signed by its sender's identity. Envelopes
+   older than 120 s, from the future, or replayed are rejected. Because the SDP
+   (with its DTLS fingerprint) is authenticated, a relay or tracker cannot
+   substitute itself in the connection.
 2. **DTLS** (WebRTC) encrypts every connection.
 3. **Pairwise layer on top of DTLS**: on the first DataChannel, both sides
-   exchange a fresh X25519 key signed by their Ed25519 identity, over a
-   transcript that includes both DTLS fingerprints. HKDF, salted with the bind
-   key, derives per-channel, per-direction AES-256-GCM keys. Each message
-   carries a strictly increasing counter: replays and reordering are rejected,
-   and a message that fails to decrypt closes the connection. A changed DTLS
-   fingerprint during renegotiation also closes it.
+   send a fresh ML-KEM-1024 + P-384 public key and a commitment to their SAS
+   nonce, signed by their identity over a transcript that includes the room's
+   bind key and both DTLS fingerprints. Each side then encapsulates a secret to
+   the other's signed key; HKDF over both secrets, salted with the bind key and
+   bound to both keys, both ciphertexts and both fingerprints, derives
+   per-channel, per-direction XChaCha20-Poly1305 keys. Only the holders of both
+   KEM secret keys can compute them, so a recorded session stays sealed even
+   against a future quantum computer. Each message carries a strictly
+   increasing counter, bound as associated data: replays and reordering are
+   rejected, and a message that fails to decrypt closes the connection. A
+   changed DTLS fingerprint during renegotiation also closes it.
 4. **Group messages (sender keys)**: each member encrypts its chat, receipts and
    file announcements once with its own random key, and signs every frame with
-   its Ed25519 identity. Frames are flooded through a partial mesh; relaying
-   members can neither read nor forge them. Sender keys are distributed wrapped
-   for each member (X25519 between static session keys, HKDF bound to the room)
-   and **rotated whenever a member leaves**, every 10 minutes and every 10,000
-   messages. A member who left never receives the next key.
+   its identity. Frames are flooded through a partial mesh; relaying members can
+   neither read nor forge them. Sender keys are distributed in pqbox sealed
+   boxes (ML-KEM-1024 + P-384) to each member's static KEM key; the sealed text
+   names the author, the recipient and the key id. Keys are **rotated whenever
+   a member leaves**, every 10 minutes and every 10,000 messages. A member who
+   left never receives the next key.
 5. **Media**: when the browser supports Encoded Transforms
    (`RTCRtpScriptTransform`, or `createEncodedStreams` in older Chromium), every
-   audio and video frame is encrypted with a key derived from the sender key
-   (AES-GCM; only the first few codec header bytes stay in the clear so packetization works).
-   A frame that cannot be authenticated is dropped. The **E2EE media** badge only
-   shows when all current media peers support it. Without support, media is
-   still protected by DTLS-SRTP, as in any WebRTC call.
+   audio and video frame is encrypted with XChaCha20-Poly1305 under a key
+   derived from the sender key (only the first few codec header bytes stay in
+   the clear, authenticated, so packetization works). A frame that cannot be
+   authenticated is dropped. The **E2EE media** badge only shows when all
+   current media peers support it. Without support, media is protected by
+   DTLS-SRTP only, as in any WebRTC call: classical cryptography.
 6. **Files** travel over a direct link only, chunk by chunk, inside the pairwise
    layer, with a SHA-256 per chunk and for the whole file.
+
+Post-quantum keys and signatures are kilobytes (a signature is 4.7 KB): roster
+snapshots and sender-key distributions are split so every DataChannel message
+stays under 64 KiB, and a manual code, about 15 KB, is shown as a loop of QR
+codes since it does not fit in one.
 
 ## Who sees what
 
@@ -78,16 +132,13 @@ the middle picks their own keys, and could otherwise do so after seeing both
 members' keys, then search for two identities whose emojis collide (about 2¹²
 tries per side, a few milliseconds). So each side also draws a random 32-byte
 nonce and commits to it in its signed handshake hello
-(`SHA-256("veil/sas-commit/v1" || nonce)`), then reveals the nonce over the
+(`SHA-256("veil/sas-commit/v2" || nonce)`), then reveals the nonce over the
 encrypted channel only once it holds the other side's commitment. A nonce that
 does not open its commitment drops the connection. The emojis are an HMAC,
 keyed by the room's SAS salt, over both identities, both fingerprints and both
 nonces: whoever sits in the middle has to commit before learning the nonce
 that decides the result, so each attempt has a 1 in 2²⁴ chance, and a failed
 attempt shows up as emojis that don't match.
-
-A member running a version from before the commitment can still connect, but
-Verify shows no emojis for them, only a note that they need to update.
 
 ## Browser hardening
 
@@ -130,6 +181,12 @@ Verify shows no emojis for them, only a note that they need to update.
   Treat it like a key.
 - **Ephemeral identities**: there are no long-term identities, so verification
   holds for the session only.
+- **Unaudited post-quantum code**: pqbox and the RustCrypto ML-KEM and ML-DSA
+  crates it builds on have not been independently audited. The hybrids keep a
+  classical P-384 half for that reason.
+- **Secrets in the JavaScript heap**: identity, KEM and session keys live in
+  WebAssembly and JavaScript memory for the session, where they cannot be wiped
+  reliably.
 - **Scheduled meetings keep the key**: a scheduled meeting's link, and so its
   room key, stays on this device until you delete the meeting or 12 hours
   after it ends. It is sealed, so a copy of the storage alone yields nothing,

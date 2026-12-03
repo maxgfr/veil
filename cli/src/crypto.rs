@@ -1,21 +1,34 @@
-//! Cryptography, byte-compatible with the web app (`src/crypto/*.ts`).
+//! Cryptography for protocol v2, byte-compatible with the web app.
 //!
-//! Every derivation, label and byte layout here mirrors the TypeScript side:
-//! a CLI and a browser in the same room derive the same topic, keys and SAS.
+//! Every primitive comes from `pqbox` (suite `pqbox-max`): SHA-256, HKDF-SHA-256, HMAC-SHA-256,
+//! XChaCha20-Poly1305, composite ML-DSA-87 + ECDSA P-384 signatures, ML-KEM-1024 + ECDH P-384
+//! KEM and sealed boxes. The passphrase is stretched with Argon2id (RustCrypto `argon2`).
+//! Every derivation, label and byte layout follows the protocol v2 specification, so a CLI and
+//! a browser in the same room derive the same topic, keys and SAS.
 
-use aes_gcm::aead::{Aead, KeyInit, Payload};
-use aes_gcm::{Aes256Gcm, Nonce};
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, Result};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use hkdf::Hkdf;
-use rand::RngCore;
-use sha2::{Digest, Sha256};
+use rand_core::UnwrapErr;
 use unicode_normalization::UnicodeNormalization;
 
-pub const PBKDF2_ITERATIONS: u32 = 600_000;
-const SALT: &[u8] = b"veil/v1";
+/// Version carried by the handshake hello, gossip frames and signaling envelopes.
+pub const PROTOCOL_VERSION: u8 = 2;
+/// Length of a base64url `pqbox-max` signing public key (2695 bytes).
+pub const ID_PUB_B64_LEN: usize = 3594;
+/// Length of a base64url `pqbox-max` composite signature (4729 bytes).
+pub const SIG_B64_LEN: usize = 6306;
+/// Argon2id cost: memory in KiB, passes, lanes.
+pub const ARGON2_M_COST: u32 = 65_536;
+pub const ARGON2_T_COST: u32 = 3;
+pub const ARGON2_P_COST: u32 = 1;
+const SALT: &[u8] = b"veil/v2";
 const DAY_MS: u64 = 86_400_000;
+
+/// The OS CSPRNG, as pqbox expects it.
+pub fn rng() -> UnwrapErr<getrandom::SysRng> {
+    UnwrapErr(getrandom::SysRng)
+}
 
 pub fn b64u(b: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(b)
@@ -26,51 +39,50 @@ pub fn from_b64u(s: &str) -> Result<Vec<u8>> {
 }
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
-    Sha256::digest(data).into()
+    pqbox::hash::sha256(data)
 }
 
 pub fn random<const N: usize>() -> [u8; N] {
     let mut b = [0u8; N];
-    rand::rngs::OsRng.fill_bytes(&mut b);
+    getrandom::fill(&mut b).expect("OS random number generator");
     b
 }
 
+/// HKDF-SHA-256 to `len` bytes.
 pub fn hkdf(ikm: &[u8], salt: &[u8], info: &[u8], len: usize) -> Vec<u8> {
-    let hk = Hkdf::<Sha256>::new(Some(salt), ikm);
-    let mut out = vec![0u8; len];
-    hk.expand(info, &mut out).expect("valid HKDF length");
-    out
+    pqbox::kdf::hkdf_sha256(ikm, salt, info, len).expect("valid HKDF length").to_vec()
 }
 
 pub fn hkdf32(ikm: &[u8], salt: &[u8], info: &[u8]) -> [u8; 32] {
-    hkdf(ikm, salt, info, 32).try_into().expect("32 bytes")
-}
-
-pub fn pbkdf2(passphrase: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
-    let pass: String = passphrase.nfkc().collect();
     let mut out = [0u8; 32];
-    pbkdf2::pbkdf2_hmac::<Sha256>(pass.as_bytes(), salt, iterations, &mut out);
+    pqbox::kdf::hkdf_sha256_into(ikm, salt, &[info], &mut out).expect("valid HKDF length");
     out
 }
 
-/// AES-256-GCM, sealed = nonce (12) || ciphertext+tag.
-pub fn seal(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
-    let cipher = Aes256Gcm::new(key.into());
-    let nonce: [u8; 12] = random();
-    let ct = cipher.encrypt(Nonce::from_slice(&nonce), Payload { msg: plaintext, aad }).expect("AES-GCM encryption");
-    let mut out = nonce.to_vec();
-    out.extend_from_slice(&ct);
+pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    pqbox::kdf::hmac_sha256(key, msg).expect("HMAC accepts any key length")
+}
+
+/// Argon2id(m = 64 MiB, t = 3, p = 1) of the NFKC-normalized passphrase, 32 bytes.
+pub fn argon2id(passphrase: &str, salt: &[u8]) -> [u8; 32] {
+    use argon2::{Algorithm, Argon2, Params, Version};
+    let pass: String = passphrase.nfkc().collect();
+    let params = Params::new(ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, Some(32)).expect("valid Argon2 parameters");
+    let mut out = [0u8; 32];
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
+        .hash_password_into(pass.as_bytes(), salt, &mut out)
+        .expect("Argon2id with a valid salt");
     out
 }
 
-pub fn open(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
-    if sealed.len() < 12 + 16 {
-        bail!("decryption failed");
-    }
-    let cipher = Aes256Gcm::new(key.into());
-    cipher
-        .decrypt(Nonce::from_slice(&sealed[..12]), Payload { msg: &sealed[12..], aad })
-        .map_err(|_| anyhow!("decryption failed"))
+/// pqbox AEAD (XChaCha20-Poly1305): header (6) || nonce (24) || ciphertext || tag (16).
+pub fn encrypt(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
+    pqbox::aead::encrypt(pqbox::aead::Algorithm::XChaCha20Poly1305, key, plaintext, aad, &mut rng())
+        .expect("32-byte AEAD key")
+}
+
+pub fn decrypt(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+    pqbox::aead::decrypt(key, sealed, aad).map(|pt| pt.to_vec()).map_err(|_| anyhow!("decryption failed"))
 }
 
 pub fn utc_day(ms: u64) -> u64 {
@@ -116,13 +128,14 @@ pub struct RoomSecrets {
 }
 
 impl RoomSecrets {
+    /// master = key without a passphrase, else HKDF(key || Argon2id(passphrase, "veil/v2/passphrase" || key)).
     pub fn derive(key: &[u8; 32], passphrase: Option<&str>) -> Self {
         let master = match passphrase.filter(|p| !p.is_empty()) {
             None => key.to_vec(),
             Some(p) => {
-                let mut salt = b"veil/v1/passphrase".to_vec();
+                let mut salt = b"veil/v2/passphrase".to_vec();
                 salt.extend_from_slice(key);
-                let stretched = pbkdf2(p, &salt, PBKDF2_ITERATIONS);
+                let stretched = argon2id(p, &salt);
                 let mut ikm = key.to_vec();
                 ikm.extend_from_slice(&stretched);
                 hkdf(&ikm, SALT, b"master", 32)
@@ -228,33 +241,32 @@ pub const SAS_EMOJIS: [(&str, &str); 64] = [
 
 pub struct SasParty<'a> {
     pub peer_id: &'a str,
-    pub ed_pub: &'a [u8],
+    /// The party's serialized pqbox signing public key.
+    pub id_pub: &'a [u8],
     pub fingerprint: &'a str,
     /// The party's SAS nonce, committed to in its handshake hello before the other one was revealed.
     pub nonce: &'a [u8],
 }
 
-/// Commitment to a SAS nonce, as `sasCommit` in `src/crypto/session.ts`.
+/// Commitment to a SAS nonce: SHA-256("veil/sas-commit/v2" || nonce).
 pub fn sas_commit(nonce: &[u8]) -> [u8; 32] {
-    let mut data = b"veil/sas-commit/v1".to_vec();
+    let mut data = b"veil/sas-commit/v2".to_vec();
     data.extend_from_slice(nonce);
     sha256(&data)
 }
 
+/// Four emojis from HMAC(sasSalt, "veil/sas/v3" || idPubs || fingerprints || nonces), lo party first.
 pub fn compute_sas(sas_salt: &[u8], a: &SasParty<'_>, b: &SasParty<'_>) -> Vec<(&'static str, &'static str)> {
-    use hmac::{Hmac, Mac};
     let (lo, hi) = if a.peer_id < b.peer_id { (a, b) } else { (b, a) };
-    let mut msg = b"veil/sas/v2".to_vec();
-    msg.extend_from_slice(lo.ed_pub);
-    msg.extend_from_slice(hi.ed_pub);
+    let mut msg = b"veil/sas/v3".to_vec();
+    msg.extend_from_slice(lo.id_pub);
+    msg.extend_from_slice(hi.id_pub);
     msg.extend_from_slice(
         format!("{}|{}", normalize_fingerprint(lo.fingerprint), normalize_fingerprint(hi.fingerprint)).as_bytes(),
     );
     msg.extend_from_slice(lo.nonce);
     msg.extend_from_slice(hi.nonce);
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(sas_salt).expect("any key length");
-    mac.update(&msg);
-    let tag = mac.finalize().into_bytes();
+    let tag = hmac(sas_salt, &msg);
     let bits = ((tag[0] as u32) << 16) | ((tag[1] as u32) << 8) | tag[2] as u32;
     [18, 12, 6, 0].iter().map(|s| SAS_EMOJIS[((bits >> s) & 63) as usize]).collect()
 }
@@ -278,26 +290,60 @@ mod tests {
     }
 
     #[test]
-    fn pbkdf2_vectors() {
+    fn hmac_rfc4231_case2() {
         assert_eq!(
-            hex::encode(pbkdf2("password", b"salt", 1)),
-            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
-        );
-        assert_eq!(
-            hex::encode(pbkdf2("password", b"salt", 4096)),
-            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+            hex::encode(hmac(b"Jefe", b"what do ya want for nothing?")),
+            "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
         );
     }
 
     #[test]
-    fn seal_open_and_tamper() {
+    fn sha256_fips180_abc() {
+        assert_eq!(hex::encode(sha256(b"abc")), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    }
+
+    #[test]
+    fn passphrase_derivation_is_deterministic_and_bound_to_its_inputs() {
+        let key = [3u8; 32];
+        let plain = RoomSecrets::derive(&key, None);
+        assert_eq!(plain.master, key.to_vec());
+        // An empty passphrase is no passphrase.
+        assert_eq!(RoomSecrets::derive(&key, Some("")).bind_key, plain.bind_key);
+        let a = RoomSecrets::derive(&key, Some("correct horse"));
+        let again = RoomSecrets::derive(&key, Some("correct horse"));
+        assert_eq!(a.master, again.master);
+        assert_eq!((a.sig_key, a.sas_salt, a.bind_key), (again.sig_key, again.sas_salt, again.bind_key));
+        assert_ne!(a.master, plain.master);
+        assert_ne!(a.master, RoomSecrets::derive(&key, Some("correct horsf")).master, "other passphrase");
+        assert_ne!(a.master, RoomSecrets::derive(&[4u8; 32], Some("correct horse")).master, "other room key");
+        // NFKC: the ligature "ﬁ" and "fi" are the same passphrase.
+        assert_eq!(argon2id("\u{FB01}x", b"saltsaltsalt"), argon2id("fix", b"saltsaltsalt"));
+        assert_ne!(argon2id("a", b"saltsaltsalt"), argon2id("b", b"saltsaltsalt"));
+    }
+
+    #[test]
+    fn room_secrets_are_distinct() {
+        let s = RoomSecrets::derive(&[9u8; 32], None);
+        assert_ne!(s.sig_key, s.sas_salt);
+        assert_ne!(s.sig_key, s.bind_key);
+        assert_ne!(s.topic(1), s.topic(2));
+    }
+
+    #[test]
+    fn aead_round_trip_tamper_and_wrong_key() {
         let key: [u8; 32] = random();
-        let sealed = seal(&key, b"hello", b"aad");
-        assert_eq!(open(&key, &sealed, b"aad").unwrap(), b"hello");
-        assert!(open(&key, &sealed, b"other").is_err());
-        let mut bad = sealed.clone();
-        bad[20] ^= 1;
-        assert!(open(&key, &bad, b"aad").is_err());
+        let sealed = encrypt(&key, b"hello", b"aad");
+        assert_eq!(sealed.len(), 5 + 46, "pqbox AEAD overhead");
+        assert_eq!(&sealed[..3], b"PQB");
+        assert_eq!(decrypt(&key, &sealed, b"aad").unwrap(), b"hello");
+        assert!(decrypt(&key, &sealed, b"other").is_err(), "aad");
+        assert!(decrypt(&random(), &sealed, b"aad").is_err(), "wrong key");
+        for i in [0, 5, 20, sealed.len() - 1] {
+            let mut bad = sealed.clone();
+            bad[i] ^= 1;
+            assert!(decrypt(&key, &bad, b"aad").is_err(), "flipped byte {i}");
+        }
+        assert!(decrypt(&key, &sealed[..sealed.len() - 1], b"aad").is_err(), "truncated");
     }
 
     #[test]
@@ -341,13 +387,34 @@ mod tests {
         assert_eq!(normalize_fingerprint(" SHA-256 ab:cd "), "sha-256 AB:CD");
         assert_eq!(sdp_fingerprint("v=0\r\na=fingerprint:sha-256 aa:bb\r\n"), "sha-256 AA:BB");
     }
+
+    #[test]
+    fn sas_is_symmetric_and_bound_to_the_nonces() {
+        let (na, nb) = ([1u8; 32], [2u8; 32]);
+        let a = SasParty { peer_id: "aaaa", id_pub: b"A", fingerprint: "sha-256 aa", nonce: &na };
+        let b = SasParty { peer_id: "bbbb", id_pub: b"B", fingerprint: "sha-256 bb", nonce: &nb };
+        let salt = [7u8; 32];
+        assert_eq!(compute_sas(&salt, &a, &b), compute_sas(&salt, &b, &a));
+        assert_eq!(compute_sas(&salt, &a, &b).len(), 4);
+        let other = [3u8; 32];
+        let b2 = SasParty { nonce: &other, ..b };
+        let differs = (0..8u8).any(|i| {
+            let s = [i; 32];
+            compute_sas(&s, &a, &b) != compute_sas(&s, &a, &b2)
+        });
+        assert!(differs);
+        assert_ne!(sas_commit(&na), sas_commit(&nb));
+    }
 }
 
 #[cfg(test)]
 mod interop {
-    //! Vectors produced by the web app (`bun scripts/vectors.ts`).
+    //! Vectors produced by the web app (`bun scripts/vectors.ts`), protocol v2.
     use super::*;
     use crate::envelope::{Opener, MAX_AGE_MS};
+    use crate::identity::{unwrap_sender_key, StaticKey};
+    use crate::peer::{chan_key, session_secret, SecureChannel};
+    use crate::room::verify_gossip;
     use serde_json::Value;
 
     fn vectors() -> Value {
@@ -355,7 +422,11 @@ mod interop {
     }
 
     fn h(v: &Value) -> Vec<u8> {
-        hex::decode(v.as_str().unwrap()).unwrap()
+        hex::decode(v.as_str().unwrap_or_else(|| panic!("hex string expected, got {v}"))).unwrap()
+    }
+
+    fn s(v: &Value) -> &str {
+        v.as_str().unwrap_or_else(|| panic!("string expected, got {v}"))
     }
 
     #[test]
@@ -367,9 +438,10 @@ mod interop {
             (RoomSecrets::derive(&key, None), &v["plain"]),
             (RoomSecrets::derive(&key, v["passphrase"].as_str()), &v["withPassphrase"]),
         ] {
-            assert_eq!(secrets.topic(day).to_vec(), h(&expected["topic"]));
-            assert_eq!(secrets.sas_salt.to_vec(), h(&expected["sasSalt"]));
-            assert_eq!(secrets.bind_key.to_vec(), h(&expected["bindKey"]));
+            assert_eq!(hex::encode(secrets.topic(day)), s(&expected["topic"]), "topic");
+            assert_eq!(hex::encode(secrets.sas_salt), s(&expected["sasSalt"]), "sasSalt");
+            assert_eq!(hex::encode(secrets.bind_key), s(&expected["bindKey"]), "bindKey");
+            assert_eq!(hex::encode(secrets.sig_key), s(&expected["sigKey"]), "sigKey");
         }
     }
 
@@ -381,36 +453,116 @@ mod interop {
         let topic = secrets.topic(v["day"].as_u64().unwrap());
         let e = &v["envelope"];
         let msg = Opener::default()
-            .open(&secrets.sig_key, e["wire"].as_str().unwrap(), &topic, MAX_AGE_MS, e["ts"].as_u64().unwrap())
+            .open(&secrets.sig_key, s(&e["wire"]), &topic, MAX_AGE_MS, e["ts"].as_u64().unwrap())
             .expect("opens");
-        assert_eq!(msg.from, e["from"].as_str().unwrap());
+        assert_eq!(msg.v, PROTOCOL_VERSION);
+        assert_eq!(msg.from, s(&e["from"]));
         assert_eq!(msg.to.as_deref(), e["to"].as_str());
         assert_eq!(msg.sdp.as_deref(), e["sdp"].as_str());
         assert_eq!(msg.session.as_deref(), e["session"].as_str());
         assert_eq!(msg.kind, "offer");
+        // Another room's key does not open it.
+        let other = RoomSecrets::derive(&[0x55; 32], None);
+        assert!(Opener::default()
+            .open(&other.sig_key, s(&e["wire"]), &topic, MAX_AGE_MS, e["ts"].as_u64().unwrap())
+            .is_none());
     }
 
     #[test]
     fn sas_matches_the_web_app() {
         let v = vectors();
-        let s = &v["sas"];
-        let (ea, eb) = (h(&s["a"]["edPub"]), h(&s["b"]["edPub"]));
-        let (na, nb) = (h(&s["a"]["nonce"]), h(&s["b"]["nonce"]));
-        assert_eq!(sas_commit(&na).to_vec(), h(&s["commitA"]));
+        let sv = &v["sas"];
+        let (ia, ib) = (h(&sv["a"]["idPub"]), h(&sv["b"]["idPub"]));
+        let (na, nb) = (h(&sv["a"]["nonce"]), h(&sv["b"]["nonce"]));
+        assert_eq!(hex::encode(sas_commit(&na)), s(&sv["commitA"]));
         let a = SasParty {
-            peer_id: s["a"]["peerId"].as_str().unwrap(),
-            ed_pub: &ea,
-            fingerprint: s["a"]["fingerprint"].as_str().unwrap(),
+            peer_id: s(&sv["a"]["peerId"]),
+            id_pub: &ia,
+            fingerprint: s(&sv["a"]["fingerprint"]),
             nonce: &na,
         };
         let b = SasParty {
-            peer_id: s["b"]["peerId"].as_str().unwrap(),
-            ed_pub: &eb,
-            fingerprint: s["b"]["fingerprint"].as_str().unwrap(),
+            peer_id: s(&sv["b"]["peerId"]),
+            id_pub: &ib,
+            fingerprint: s(&sv["b"]["fingerprint"]),
             nonce: &nb,
         };
-        let names: Vec<&str> = compute_sas(&h(&s["salt"]), &a, &b).iter().map(|(_, n)| *n).collect();
-        let expected: Vec<&str> = s["names"].as_array().unwrap().iter().map(|n| n.as_str().unwrap()).collect();
+        let names: Vec<&str> = compute_sas(&h(&sv["salt"]), &a, &b).iter().map(|(_, n)| *n).collect();
+        let expected: Vec<&str> = sv["names"].as_array().unwrap().iter().map(s).collect();
         assert_eq!(names, expected);
+    }
+
+    #[test]
+    fn session_secret_matches_the_web_app() {
+        let v = vectors();
+        let sv = &v["session"];
+        let (lo, hi) = (&sv["lo"], &sv["hi"]);
+        assert!(s(&lo["peerId"]) < s(&hi["peerId"]), "lo has the smaller peer id");
+        // The vector's objects are genuine pqbox-max objects.
+        pqbox::kem::PublicKey::from_bytes(&h(&lo["kemPub"])).expect("lo kemPub");
+        pqbox::kem::PublicKey::from_bytes(&h(&hi["kemPub"])).expect("hi kemPub");
+        pqbox::kem::Ciphertext::from_bytes(&h(&lo["ct"])).expect("lo ct");
+        pqbox::kem::Ciphertext::from_bytes(&h(&hi["ct"])).expect("hi ct");
+        let bind: [u8; 32] = h(&sv["bindKey"]).try_into().unwrap();
+        let secret = session_secret(
+            &bind,
+            &h(&lo["kemPub"]),
+            &h(&hi["kemPub"]),
+            &h(&lo["ct"]),
+            &h(&hi["ct"]),
+            &h(&lo["ss"]),
+            &h(&hi["ss"]),
+            s(&lo["fingerprint"]),
+            s(&hi["fingerprint"]),
+        );
+        assert_eq!(hex::encode(secret), s(&sv["secret"]), "session secret");
+        let label = s(&sv["chan"]["label"]);
+        assert_eq!(label, "ctrl");
+        let key = chan_key(&secret, label, s(&lo["peerId"]), s(&hi["peerId"]));
+        assert_eq!(hex::encode(key), s(&sv["chan"]["key"]), "channel key");
+    }
+
+    #[test]
+    fn opens_a_sender_key_wrapped_by_the_web_app() {
+        let v = vectors();
+        let w = &v["skwrap"];
+        let statik = StaticKey::from_secret_bytes(&h(&w["kemSecretKey"])).expect("kemSecretKey parses");
+        let key_id = u32::try_from(w["keyId"].as_u64().unwrap()).unwrap();
+        let (author, recipient) = (s(&w["author"]), s(&w["recipient"]));
+        let sealed = h(&w["sealed"]);
+        let raw = unwrap_sender_key(&statik, author, recipient, key_id, &sealed).expect("opens");
+        assert_eq!(hex::encode(raw), s(&w["raw"]));
+        // Bound to the author, the recipient, the key id and our KEM key.
+        assert!(unwrap_sender_key(&statik, recipient, author, key_id, &sealed).is_none());
+        assert!(unwrap_sender_key(&statik, author, recipient, key_id ^ 1, &sealed).is_none());
+        assert!(unwrap_sender_key(&StaticKey::generate(), author, recipient, key_id, &sealed).is_none());
+    }
+
+    #[test]
+    fn verifies_a_gossip_frame_signed_by_the_web_app() {
+        let v = vectors();
+        let frame = &v["gossip"]["frame"];
+        let ts = frame["ts"].as_u64().unwrap();
+        let g = verify_gossip(frame, ts).expect("verifies");
+        assert_eq!(g.kind, "data");
+        assert_eq!(g.author, s(&frame["author"]));
+        let mut tampered = frame.clone();
+        tampered["seq"] = serde_json::json!(frame["seq"].as_u64().unwrap() + 1);
+        assert!(verify_gossip(&tampered, ts).is_none(), "tampered seq");
+    }
+
+    #[test]
+    fn decrypts_a_secure_channel_message_from_the_web_app() {
+        let v = vectors();
+        let c = &v["channel"];
+        let key: [u8; 32] = h(&c["key"]).try_into().unwrap();
+        let message = h(&c["message"]);
+        assert_eq!(u64::from_be_bytes(message[..8].try_into().unwrap()), c["counter"].as_u64().unwrap());
+        let mut chan = SecureChannel::new(&[0u8; 32], &key);
+        assert_eq!(hex::encode(chan.decrypt(&message).expect("decrypts")), s(&c["plaintext"]));
+        let mut bad = message.clone();
+        let last = bad.len() - 1;
+        bad[last] ^= 1;
+        assert!(SecureChannel::new(&[0u8; 32], &key).decrypt(&bad).is_err(), "tampered");
     }
 }
