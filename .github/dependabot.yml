@@ -11,7 +11,7 @@ updates:
       pqbox:
         patterns: ["pqbox"]
 
-  # The CLI (cli/Cargo.lock): pqbox, argon2, webrtc, tokio, ...
+  # The CLI (cli/Cargo.lock): pqbox, webrtc, tokio, ...
   - package-ecosystem: cargo
     directory: /cli
     schedule:

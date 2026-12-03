@@ -2,7 +2,7 @@
 //!
 //! Every primitive comes from `pqbox` (suite `pqbox-max`): SHA-256, HKDF-SHA-256, HMAC-SHA-256,
 //! XChaCha20-Poly1305, composite ML-DSA-87 + ECDSA P-384 signatures, ML-KEM-1024 + ECDH P-384
-//! KEM and sealed boxes. The passphrase is stretched with Argon2id (RustCrypto `argon2`).
+//! KEM and sealed boxes, and Argon2id key derivation for the passphrase.
 //! Every derivation, label and byte layout follows the protocol v2 specification, so a CLI and
 //! a browser in the same room derive the same topic, keys and SAS.
 
@@ -63,16 +63,13 @@ pub fn hmac(key: &[u8], msg: &[u8]) -> [u8; 32] {
     pqbox::kdf::hmac_sha256(key, msg).expect("HMAC accepts any key length")
 }
 
-/// Argon2id(m = 64 MiB, t = 3, p = 1) of the NFKC-normalized passphrase, 32 bytes.
+/// Argon2id v0x13 (m = 64 MiB, t = 3, p = 1) of the NFKC-normalized passphrase, 32 bytes, with
+/// pqbox's key derivation from a password and a salt (at least 16 bytes).
 pub fn argon2id(passphrase: &str, salt: &[u8]) -> [u8; 32] {
-    use argon2::{Algorithm, Argon2, Params, Version};
     let pass: String = passphrase.nfkc().collect();
-    let params = Params::new(ARGON2_M_COST, ARGON2_T_COST, ARGON2_P_COST, Some(32)).expect("valid Argon2 parameters");
-    let mut out = [0u8; 32];
-    Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-        .hash_password_into(pass.as_bytes(), salt, &mut out)
-        .expect("Argon2id with a valid salt");
-    out
+    let params = pqbox::password::Params { m_cost: ARGON2_M_COST, t_cost: ARGON2_T_COST, p_cost: ARGON2_P_COST };
+    let key = pqbox::password::derive_key(pass.as_bytes(), salt, params, 32).expect("valid Argon2id salt and costs");
+    key.as_bytes().try_into().expect("32-byte derived key")
 }
 
 /// pqbox AEAD (XChaCha20-Poly1305): header (6) || nonce (24) || ciphertext || tag (16).
@@ -317,8 +314,8 @@ mod tests {
         assert_ne!(a.master, RoomSecrets::derive(&key, Some("correct horsf")).master, "other passphrase");
         assert_ne!(a.master, RoomSecrets::derive(&[4u8; 32], Some("correct horse")).master, "other room key");
         // NFKC: the ligature "ﬁ" and "fi" are the same passphrase.
-        assert_eq!(argon2id("\u{FB01}x", b"saltsaltsalt"), argon2id("fix", b"saltsaltsalt"));
-        assert_ne!(argon2id("a", b"saltsaltsalt"), argon2id("b", b"saltsaltsalt"));
+        assert_eq!(argon2id("\u{FB01}x", b"saltsaltsaltsalt"), argon2id("fix", b"saltsaltsaltsalt"));
+        assert_ne!(argon2id("a", b"saltsaltsaltsalt"), argon2id("b", b"saltsaltsaltsalt"));
     }
 
     #[test]

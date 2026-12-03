@@ -19,8 +19,7 @@ bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "io-std", "signal"] }
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-pqbox = "1"
-argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+pqbox = "1.1"
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = "0.10"
 k256 = { version = "0.13", features = ["schnorr"] }
