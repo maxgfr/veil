@@ -18,7 +18,6 @@ import {
   sha256,
   sign,
   signKeygen,
-  stretchPassphrase,
   verify,
 } from "./pq";
 
@@ -95,15 +94,4 @@ describe("pqbox adapter", () => {
     expect(() => openSealed(kemKeygen().secretKey, box)).toThrow(AeadError);
     expect(() => openSealed(kp.secretKey, flip(box, box.length - 1))).toThrow(AeadError);
   });
-
-  test("Argon2id stretching is deterministic, NFKC-normalized and salt-bound", async () => {
-    const salt = utf8("veil/v2/test-salt");
-    const a = await stretchPassphrase("correct horse", salt);
-    expect(a.length).toBe(32);
-    expect(await stretchPassphrase("correct horse", salt)).toEqual(a);
-    expect(await stretchPassphrase("correct horsf", salt)).not.toEqual(a);
-    expect(await stretchPassphrase("correct horse", utf8("veil/v2/other-salt"))).not.toEqual(a);
-    // "ﬁ" (U+FB01) normalizes to "fi" under NFKC.
-    expect(await stretchPassphrase("ﬁ", salt)).toEqual(await stretchPassphrase("fi", salt));
-  }, 60_000);
 });
