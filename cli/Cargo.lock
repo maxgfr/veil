@@ -318,7 +318,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1954,6 +1954,16 @@ checksum = "2ee67f1008b1ba2321834326597b8e186293b049a023cdef258527550b9935b4"
 
 [[package]]
 name = "pem"
+version = "3.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1d30c53c26bc5b31a98cd02d20f25a7c8567146caf63ed593a9d87b2775291be"
+dependencies = [
+ "base64 0.22.1",
+ "serde_core",
+]
+
+[[package]]
+name = "pem"
 version = "4.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d354a98a3d1251555de99e8fdd8afda05573c31b82f59063a7b0a29b5527f120"
@@ -2302,7 +2312,7 @@ version = "0.14.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
 dependencies = [
- "pem",
+ "pem 4.0.0",
  "ring",
  "rustls-pki-types",
  "time",
@@ -2424,20 +2434,20 @@ dependencies = [
  "rand 0.10.3",
  "rcgen",
  "ring",
- "rtc-datachannel",
- "rtc-dtls",
- "rtc-ice",
- "rtc-interceptor",
- "rtc-mdns",
- "rtc-media",
- "rtc-rtcp",
- "rtc-rtp",
- "rtc-sctp",
- "rtc-sdp",
- "rtc-shared",
- "rtc-srtp",
- "rtc-stun",
- "rtc-turn",
+ "rtc-datachannel 0.20.5",
+ "rtc-dtls 0.20.5",
+ "rtc-ice 0.20.5",
+ "rtc-interceptor 0.20.5",
+ "rtc-mdns 0.20.5",
+ "rtc-media 0.20.5",
+ "rtc-rtcp 0.20.5",
+ "rtc-rtp 0.20.5",
+ "rtc-sctp 0.20.5",
+ "rtc-sdp 0.20.5",
+ "rtc-shared 0.20.5",
+ "rtc-srtp 0.20.5",
+ "rtc-stun 0.20.5",
+ "rtc-turn 0.20.5",
  "rustls",
  "sansio",
  "serde",
@@ -2448,6 +2458,61 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtc"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0296e7f06d2f7152153448b0c1834ad80cf2fb107ffd81bdc74c45c5634c047"
+dependencies = [
+ "bytes",
+ "hex",
+ "log",
+ "pem 3.0.6",
+ "rand 0.10.3",
+ "rcgen",
+ "rtc-crypto",
+ "rtc-datachannel 0.21.2",
+ "rtc-dtls 0.21.2",
+ "rtc-ice 0.21.2",
+ "rtc-interceptor 0.21.2",
+ "rtc-mdns 0.21.2",
+ "rtc-media 0.21.2",
+ "rtc-rtcp 0.21.2",
+ "rtc-rtp 0.21.2",
+ "rtc-sctp 0.21.2",
+ "rtc-sdp 0.21.2",
+ "rtc-shared 0.21.2",
+ "rtc-srtp 0.21.2",
+ "rtc-stun 0.21.2",
+ "rtc-turn 0.21.2",
+ "rustc-hash",
+ "rustls",
+ "sansio",
+ "serde",
+ "unicase",
+ "url",
+ "x509-parser 0.16.0",
+]
+
+[[package]]
+name = "rtc-crypto"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d4568a9ae8e5330d200ae056caa55236818f973b6f3f7f934da8d7cc5cf35c56"
+dependencies = [
+ "aes 0.8.4",
+ "ccm",
+ "ctr 0.9.2",
+ "hmac 0.12.1",
+ "md-5",
+ "rand 0.10.3",
+ "ring",
+ "sha1 0.10.7",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "rtc-datachannel"
 version = "0.20.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2455,8 +2520,21 @@ checksum = "c1767cfa2571e226e16d1594518c5160d7bef10c6e0fe7a60a8f979051233ea1"
 dependencies = [
  "bytes",
  "log",
- "rtc-sctp",
- "rtc-shared",
+ "rtc-sctp 0.20.5",
+ "rtc-shared 0.20.5",
+ "sansio",
+]
+
+[[package]]
+name = "rtc-datachannel"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3787db9bd65d4c2e2c2ace0a1ca8310ee5f276f17f64a1923ac85fcab92406fe"
+dependencies = [
+ "bytes",
+ "log",
+ "rtc-sctp 0.21.2",
+ "rtc-shared 0.21.2",
  "sansio",
 ]
 
@@ -2483,13 +2561,33 @@ dependencies = [
  "rcgen",
  "ring",
  "rkyv",
- "rtc-shared",
+ "rtc-shared 0.20.5",
  "rustls",
  "sec1 0.7.3",
  "sha1 0.10.7",
  "sha2 0.10.9",
  "subtle",
  "x25519-dalek",
+ "x509-parser 0.16.0",
+]
+
+[[package]]
+name = "rtc-dtls"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cf83ad238534fbf45ad4c8d8fe4e62ed3fbbb2302b85ca72634c9ebf333474e7"
+dependencies = [
+ "bytecheck",
+ "byteorder",
+ "bytes",
+ "der-parser 9.0.0",
+ "log",
+ "pem 3.0.6",
+ "rcgen",
+ "rkyv",
+ "rtc-crypto",
+ "rtc-shared 0.21.2",
+ "rustls",
  "x509-parser 0.16.0",
 ]
 
@@ -2503,9 +2601,28 @@ dependencies = [
  "crc",
  "log",
  "rand 0.10.3",
- "rtc-mdns",
- "rtc-shared",
- "rtc-stun",
+ "rtc-mdns 0.20.5",
+ "rtc-shared 0.20.5",
+ "rtc-stun 0.20.5",
+ "sansio",
+ "serde",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "rtc-ice"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ddb7e040c80c07d87af7dd153b9aedcef7bf3fade7c85f3ba3651cc6617faaa0"
+dependencies = [
+ "bytes",
+ "crc",
+ "log",
+ "rtc-crypto",
+ "rtc-mdns 0.21.2",
+ "rtc-shared 0.21.2",
+ "rtc-stun 0.21.2",
  "sansio",
  "serde",
  "url",
@@ -2521,9 +2638,23 @@ dependencies = [
  "log",
  "rand 0.10.3",
  "rtc-interceptor-derive",
- "rtc-rtcp",
- "rtc-rtp",
- "rtc-shared",
+ "rtc-rtcp 0.20.5",
+ "rtc-rtp 0.20.5",
+ "rtc-shared 0.20.5",
+ "sansio",
+]
+
+[[package]]
+name = "rtc-interceptor"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "955b39e87ed13e806dd209d09d95795d8530959341cb32bb95f63f30f0723a6e"
+dependencies = [
+ "log",
+ "rand 0.10.3",
+ "rtc-rtcp 0.21.2",
+ "rtc-rtp 0.21.2",
+ "rtc-shared 0.21.2",
  "sansio",
 ]
 
@@ -2546,7 +2677,20 @@ checksum = "52e1e0868d134ff0f10cd6ee71ad0d53c4a81a733f9950947eb8806b0a090159"
 dependencies = [
  "bytes",
  "log",
- "rtc-shared",
+ "rtc-shared 0.20.5",
+ "sansio",
+ "socket2",
+]
+
+[[package]]
+name = "rtc-mdns"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7e33cf7d5b3978f54a6d87f7101156072b65c9eb26e6b638cf057de9ca54c0e1"
+dependencies = [
+ "bytes",
+ "log",
+ "rtc-shared 0.21.2",
  "sansio",
  "socket2",
 ]
@@ -2560,8 +2704,22 @@ dependencies = [
  "byteorder",
  "bytes",
  "rand 0.10.3",
- "rtc-rtp",
- "rtc-shared",
+ "rtc-rtp 0.20.5",
+ "rtc-shared 0.20.5",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rtc-media"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6048f197734de15dd1a9dfa84b27a6f36a933b40eb7817da04f32b9cd72e3eb0"
+dependencies = [
+ "byteorder",
+ "bytes",
+ "rand 0.10.3",
+ "rtc-rtp 0.21.2",
+ "rtc-shared 0.21.2",
  "thiserror 2.0.21",
 ]
 
@@ -2572,7 +2730,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b515f133b14a119a3862c34b36c807bb985e90dc64515b2283b8e9a177d6ae3f"
 dependencies = [
  "bytes",
- "rtc-shared",
+ "rtc-shared 0.20.5",
+]
+
+[[package]]
+name = "rtc-rtcp"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ec9a2b9564157df2ee0d85aeb6f575d8fb9284f5884240390d4b64986fa81145"
+dependencies = [
+ "bytes",
+ "rtc-shared 0.21.2",
 ]
 
 [[package]]
@@ -2584,7 +2752,20 @@ dependencies = [
  "bytes",
  "memchr",
  "rand 0.10.3",
- "rtc-shared",
+ "rtc-shared 0.20.5",
+ "serde",
+]
+
+[[package]]
+name = "rtc-rtp"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4be23f8d587b66dc2ede71b8def412f7a44d513a5c317ae089dbdfc7ae54e73a"
+dependencies = [
+ "bytes",
+ "memchr",
+ "rand 0.10.3",
+ "rtc-shared 0.21.2",
  "serde",
 ]
 
@@ -2598,7 +2779,23 @@ dependencies = [
  "crc32c",
  "log",
  "rand 0.10.3",
- "rtc-shared",
+ "rtc-shared 0.20.5",
+ "rustc-hash",
+ "slab",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "rtc-sctp"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "352a1b2c60d17d5f51a25533850278eca71277b67e4cd6b03ef256dc4649e761"
+dependencies = [
+ "bytes",
+ "crc32c",
+ "log",
+ "rand 0.10.3",
+ "rtc-shared 0.21.2",
  "rustc-hash",
  "slab",
  "thiserror 2.0.21",
@@ -2611,7 +2808,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6cb942d52e95a0b6b6178374e88e90b069d8aa7078e6e581e1490db2521978e8"
 dependencies = [
  "rand 0.10.3",
- "rtc-shared",
+ "rtc-shared 0.20.5",
+ "url",
+]
+
+[[package]]
+name = "rtc-sdp"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3968538ee87148e5e21b239e106b8bc031a8a518b9182a2eed825944565fe003"
+dependencies = [
+ "rand 0.10.3",
+ "rtc-shared 0.21.2",
  "url",
 ]
 
@@ -2638,6 +2846,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "rtc-shared"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0d253d3803288bcf11c7f650c13fa168b194c9eb8d6b3b400424cf18ab8f64d"
+dependencies = [
+ "bitflags 1.3.2",
+ "bytes",
+ "nix",
+ "rand 0.10.3",
+ "serde",
+ "substring",
+ "thiserror 2.0.21",
+ "url",
+ "winapi",
+]
+
+[[package]]
 name = "rtc-srtp"
 version = "0.20.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2649,11 +2874,25 @@ dependencies = [
  "ctr 0.9.2",
  "hmac 0.12.1",
  "ring",
- "rtc-rtcp",
- "rtc-rtp",
- "rtc-shared",
+ "rtc-rtcp 0.20.5",
+ "rtc-rtp 0.20.5",
+ "rtc-shared 0.20.5",
  "sha1 0.10.7",
  "subtle",
+]
+
+[[package]]
+name = "rtc-srtp"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8c6fd01c05f08d42ff411d7aa8bdaeb25992b704e44012de2f0ae88a7790fa76"
+dependencies = [
+ "byteorder",
+ "bytes",
+ "rtc-crypto",
+ "rtc-rtcp 0.21.2",
+ "rtc-rtp 0.21.2",
+ "rtc-shared 0.21.2",
 ]
 
 [[package]]
@@ -2669,9 +2908,26 @@ dependencies = [
  "md-5",
  "rand 0.10.3",
  "ring",
- "rtc-shared",
+ "rtc-shared 0.20.5",
  "sansio",
  "subtle",
+ "url",
+]
+
+[[package]]
+name = "rtc-stun"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c62d5631daecba710fe614916c660786fa2f3d8b82925fa004c064efe0916418"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "crc",
+ "lazy_static",
+ "rand 0.10.3",
+ "rtc-crypto",
+ "rtc-shared 0.21.2",
+ "sansio",
  "url",
 ]
 
@@ -2683,8 +2939,22 @@ checksum = "55fd9c23215c3e22ae698b423ae86992a89cb0c24440e3e7e2932dcad75aa3f0"
 dependencies = [
  "bytes",
  "log",
- "rtc-shared",
- "rtc-stun",
+ "rtc-shared 0.20.5",
+ "rtc-stun 0.20.5",
+ "sansio",
+]
+
+[[package]]
+name = "rtc-turn"
+version = "0.21.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "40837a136cd6307aca6b962c232d895d36ac0141896799cef09549ee851454eb"
+dependencies = [
+ "bytes",
+ "log",
+ "rtc-crypto",
+ "rtc-shared 0.21.2",
+ "rtc-stun 0.21.2",
  "sansio",
 ]
 
@@ -3334,7 +3604,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "rand_core 0.10.1",
- "rtc",
+ "rtc 0.21.2",
  "serde",
  "serde_json",
  "tokio",
@@ -3432,7 +3702,7 @@ dependencies = [
  "futures",
  "log",
  "quinn-udp",
- "rtc",
+ "rtc 0.20.5",
  "tokio",
 ]
 
