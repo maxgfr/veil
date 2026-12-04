@@ -17,7 +17,7 @@ rtc = "=0.20.5"
 async-trait = "0.1"
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "io-std", "signal"] }
-tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 # pqbox-max KEM keys, signatures and sealed boxes, and Argon2id: the xwing suite is not compiled
 # (1.2 for the cargo features).
