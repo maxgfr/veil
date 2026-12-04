@@ -93,14 +93,21 @@ function parseMeeting(v: unknown): Meeting | null {
  * are pruned, and at most 50 are kept (the soonest).
  */
 export function parseMeetings(raw: string | null, now: number): Meeting[] {
-  if (!raw) return [];
+  return (raw && readMeetings(raw, now)) || [];
+}
+
+/**
+ * Like parseMeetings, but null when `raw` is not a JSON list at all: a stored
+ * text that does not parse must never be taken for an empty list and written over.
+ */
+export function readMeetings(raw: string, now: number): Meeting[] | null {
   let x: unknown;
   try {
     x = JSON.parse(raw);
   } catch {
-    return [];
+    return null;
   }
-  if (!Array.isArray(x)) return [];
+  if (!Array.isArray(x)) return null;
   const seen = new Set<string>();
   const out: Meeting[] = [];
   for (const v of x) {
@@ -136,6 +143,11 @@ export interface MeetingStore {
   remove(id: string): Promise<void>;
   /** False when this device couldn't keep the list (storage blocked or full): it lasts until the tab closes. */
   saved: Signal<boolean>;
+  /**
+   * True when a list is stored but cannot be opened or parsed for now: it is
+   * left as it is, and changes last until the tab closes.
+   */
+  unreadable: Signal<boolean>;
   /** Re-reads storage, after another tab changed it. */
   refresh(): Promise<void>;
 }
@@ -145,7 +157,8 @@ export interface MeetingStore {
  * storage, never a write of this tab's copy: another tab may have scheduled or
  * removed a meeting since, and its room key must not be lost. Without storage
  * (private mode, blocked) or a sealing key, the list lives in memory: it is
- * never written in clear.
+ * never written in clear. A stored list that cannot be opened or parsed is never
+ * written over: changes then live in memory too.
  */
 export function meetingStore(
   storage: MeetingStorage | null,
@@ -154,6 +167,7 @@ export function meetingStore(
 ): MeetingStore {
   const meetings = signal<Meeting[]>([]);
   const saved = signal(storage !== null);
+  const unreadable = signal(false);
   // One change at a time, in order: each reads what the previous one stored.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(task: () => Promise<T>): Promise<T> => {
@@ -162,12 +176,23 @@ export function meetingStore(
     return run;
   };
 
-  /** The stored list; null when storage refused it (read, or no key to open it). */
+  /**
+   * The stored list; null when storage refused it, or a stored list does not
+   * open (no key to open it for now) or does not parse: it must then be left as it is.
+   */
   const read = async (): Promise<Meeting[] | null> => {
     if (!storage) return null;
     try {
       const sealed = storage.getItem(KEY);
-      const stored = sealed === null ? [] : parseMeetings(await sealer.open(sealed), now());
+      const stored =
+        sealed === null
+          ? []
+          : await sealer.open(sealed).then(
+              (plain) => readMeetings(plain, now()),
+              () => null,
+            );
+      unreadable.value = stored === null;
+      if (!stored) return null;
       // Lists from earlier versions (or a tab of one still open): seal them in, then drop them.
       const older: Meeting[] = [];
       const merged: string[] = [];
@@ -199,11 +224,19 @@ export function meetingStore(
   /** Applies `change` to the stored list; `null` from it means refused. */
   const update = (change: (current: Meeting[]) => Meeting[] | null): Promise<boolean> =>
     serial(async () => {
-      const current = (await read()) ?? meetings.value;
+      const stored = await read();
+      const current = stored ?? meetings.value;
       const next = change(current);
       meetings.value = next ?? current;
       if (!next) return false;
       if (!storage) return true;
+      if (!stored) {
+        // The stored list could not be read (storage blocked, no key for now, or damaged): writing
+        // this tab's copy would replace every meeting in it. Keep the change in memory instead.
+        console.warn("meetings not saved on this device: the stored list cannot be read");
+        saved.value = false;
+        return true;
+      }
       try {
         await write(next);
         saved.value = true;
@@ -225,6 +258,7 @@ export function meetingStore(
   return {
     meetings,
     saved,
+    unreadable,
     add: (m) =>
       update((cur) =>
         cur.length >= MAX_MEETINGS
@@ -263,3 +297,4 @@ export const meetings = store.meetings;
 export const addMeeting = store.add;
 export const removeMeeting = store.remove;
 export const meetingsSaved = store.saved;
+export const meetingsUnreadable = store.unreadable;

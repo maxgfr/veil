@@ -13,6 +13,7 @@ import {
   meetingStore,
   newMeetingId,
   parseMeetings,
+  readMeetings,
 } from "./meetings";
 import { type Sealer, sealerFor } from "./secrets";
 
@@ -312,5 +313,95 @@ describe("meetingStore across tabs", () => {
     expect(await t.add(x)).toBe(true);
     expect(t.meetings.value).toEqual([x]);
     expect(t.saved.value).toBe(false);
+  });
+});
+
+describe("readMeetings", () => {
+  test("null for text that is not a JSON list, where parseMeetings gives no meetings", () => {
+    expect(readMeetings("not json", NOW)).toBeNull();
+    expect(readMeetings('{"a":1}', NOW)).toBeNull();
+    expect(readMeetings("[]", NOW)).toEqual([]);
+    expect(readMeetings(JSON.stringify([meeting()]), NOW)?.length).toBe(1);
+    expect(parseMeetings("not json", NOW)).toEqual([]);
+  });
+});
+
+describe("meetingStore never writes over a stored list it cannot read", () => {
+  test("a stored list that does not open for now is left as it is, the change stays in memory", async () => {
+    const storage = sharedStorage();
+    const x = meeting({ start: NOW + 10 * MIN });
+    let reachable = true;
+    const flaky: Pick<SealedStore, "seal" | "unseal"> = {
+      // Sealing still works: only opening fails, as when the stored text does not open for now.
+      seal: (name, value) => sealedStore(key).seal(name, value),
+      unseal: async (name, r) => {
+        if (!reachable) throw new Error("IndexedDB timed out");
+        return sealedStore(key).unseal(name, r);
+      },
+    };
+    const t = tab(storage);
+    const flakyTab = await opened(
+      meetingStore(storage, () => NOW, sealerFor("veil.meetings.v3", flaky)),
+    );
+    await opened(t);
+    expect(await t.add(x)).toBe(true);
+    const raw = storage.data.get("veil.meetings.v3");
+
+    reachable = false;
+    const y = meeting({ start: NOW + 20 * MIN });
+    expect(await flakyTab.add(y)).toBe(true);
+    expect(flakyTab.meetings.value).toEqual([y]);
+    expect(flakyTab.saved.value).toBe(false);
+    expect(flakyTab.unreadable.value).toBe(true);
+    await flakyTab.remove(y.id);
+    expect(storage.data.get("veil.meetings.v3")).toBe(raw);
+
+    // Back within reach: the stored list is there, whole.
+    reachable = true;
+    await flakyTab.refresh();
+    expect(flakyTab.unreadable.value).toBe(false);
+    expect(flakyTab.meetings.value).toEqual([x]);
+    expect(await stored(storage)).toEqual([x]);
+  });
+
+  test("a list sealed under a key this tab does not have is never replaced", async () => {
+    const storage = sharedStorage();
+    const otherKey = crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
+      "encrypt",
+      "decrypt",
+    ]);
+    const other = sealerFor("veil.meetings.v3", sealedStore(otherKey));
+    const x = meeting();
+    const raw = await other.seal(JSON.stringify([x]));
+    storage.data.set("veil.meetings.v3", raw);
+    const t = await opened(tab(storage));
+    expect(t.unreadable.value).toBe(true);
+    expect(await t.add(meeting())).toBe(true);
+    expect(t.saved.value).toBe(false);
+    expect(storage.data.get("veil.meetings.v3")).toBe(raw);
+    expect(await other.open(raw)).toBe(JSON.stringify([x]));
+  });
+
+  test("a list that opens but does not parse is kept as it is", async () => {
+    const storage = sharedStorage();
+    const raw = await sealer.seal("{ not a list");
+    storage.data.set("veil.meetings.v3", raw);
+    const t = await opened(tab(storage));
+    expect(t.meetings.value).toEqual([]);
+    expect(t.unreadable.value).toBe(true);
+    expect(await t.add(meeting())).toBe(true);
+    expect(t.saved.value).toBe(false);
+    expect(storage.data.get("veil.meetings.v3")).toBe(raw);
+  });
+
+  test("an empty stored list is a list: changes are written", async () => {
+    const storage = sharedStorage();
+    storage.data.set("veil.meetings.v3", await sealer.seal("[]"));
+    const t = await opened(tab(storage));
+    const x = meeting();
+    expect(await t.add(x)).toBe(true);
+    expect(t.unreadable.value).toBe(false);
+    expect(t.saved.value).toBe(true);
+    expect(await stored(storage)).toEqual([x]);
   });
 });
