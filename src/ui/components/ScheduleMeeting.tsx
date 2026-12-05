@@ -17,6 +17,7 @@ import {
   MAX_TITLE,
   type Meeting,
   meetingsSaved,
+  meetingsUnreadable,
   newMeetingId,
 } from "../meetings";
 import { CopyButton } from "./CopyButton";
@@ -187,7 +188,9 @@ function Scheduled(props: { meeting: Meeting; onClose: () => void }): JSX.Elemen
       </div>
       {!meetingsSaved.value && (
         <p class="error" role="alert" data-testid="schedule-not-saved">
-          This browser couldn't save the meeting on this device. Keep the link or the .ics file.
+          {meetingsUnreadable.value
+            ? "The meetings already saved on this device can't be opened right now, so this one was not saved, to leave them untouched. Keep the link or the .ics file."
+            : "This browser couldn't save the meeting on this device. Keep the link or the .ics file."}
         </p>
       )}
       <div class="qr-wrap">

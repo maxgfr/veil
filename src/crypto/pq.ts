@@ -3,19 +3,14 @@
  * (https://github.com/maxgfr/pqbox, a Rust core compiled to WebAssembly).
  * The suite is pqbox's default, `pqbox-max`: ML-KEM-1024 + ECDH P-384 hybrid
  * KEM and sealed boxes, composite ML-DSA-87 + ECDSA P-384 signatures,
- * XChaCha20-Poly1305, HKDF-SHA-256, HMAC-SHA-256 and SHA-256.
- *
- * The one exception is Argon2id for the room passphrase: pqbox 1.0 only
- * exposes Argon2id as password hashing (random salt), while every member must
- * derive the same key from the same passphrase. It comes from @noble/hashes
- * until pqbox exposes Argon2id as a KDF.
+ * XChaCha20-Poly1305, HKDF-SHA-256, HMAC-SHA-256 and SHA-256, plus Argon2id
+ * key derivation for the room passphrase.
  *
  * pqbox embeds its WebAssembly module, so this file (and everything that
  * imports it) belongs to the lazily loaded room engine, never to the first
  * screen. Link parsing (crypto/room.ts) and byte helpers (crypto/bytes.ts)
  * stay free of it.
  */
-import { argon2idAsync } from "@noble/hashes/argon2.js";
 import * as pqbox from "pqbox";
 import { type Bytes, bytes, utf8 } from "./bytes";
 
@@ -134,18 +129,18 @@ export function openSealed(secretKey: Uint8Array, sealed: Uint8Array): Bytes {
   }
 }
 
-/** Argon2id costs for the room passphrase: pqbox's password-hashing defaults. */
-export const ARGON2 = { m: 65_536, t: 3, p: 1 } as const;
+/** Argon2id costs for the room passphrase (64 MiB, 3 passes, 1 lane): pqbox's defaults. */
+export const ARGON2 = { mCost: 65_536, tCost: 3, pCost: 1 } as const;
+
+/** The passphrase as Argon2id reads it: NFKC-normalized, then UTF-8. */
+export const passphraseBytes = (passphrase: string): Bytes => utf8(passphrase.normalize("NFKC"));
 
 /**
- * Argon2id (RFC 9106) of a passphrase, 32 bytes, normalized to NFKC first.
- * Asynchronous: it yields to the event loop, so the page stays responsive.
+ * Argon2id (RFC 9106, v0x13) with the room's costs, 32 bytes: pqbox's key
+ * derivation from a password and a salt, so every member derives the same key
+ * from the same passphrase and room. Blocking, a second or more on a phone:
+ * the page runs it in a worker (crypto/kdf.ts).
  */
-export async function stretchPassphrase(passphrase: string, salt: Uint8Array): Promise<Bytes> {
-  const pw = utf8(passphrase.normalize("NFKC"));
-  try {
-    return bytes(await argon2idAsync(pw, salt, { ...ARGON2, dkLen: 32 }));
-  } finally {
-    pw.fill(0);
-  }
+export function argon2id(password: Uint8Array, salt: Uint8Array): Bytes {
+  return bytes(pqbox.passwordDeriveKey(password, salt, { ...ARGON2, length: 32 }));
 }

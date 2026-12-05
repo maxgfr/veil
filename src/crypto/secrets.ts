@@ -12,7 +12,8 @@
  * The CLI (cli/src/crypto.rs) derives the same bytes.
  */
 import { type Bytes, bytes, concat, toHex, utf8 } from "./bytes";
-import { hkdf, stretchPassphrase } from "./pq";
+import { stretchPassphrase } from "./kdf";
+import { hkdf } from "./pq";
 import { ROOM_KEY_BYTES } from "./room";
 
 const SALT = utf8("veil/v2");

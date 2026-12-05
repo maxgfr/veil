@@ -20,7 +20,7 @@ Its hybrids stay secure as long as either half holds:
 | Signatures | Composite ML-DSA-87 (FIPS 204) + ECDSA P-384: both must verify |
 | Encryption | XChaCha20-Poly1305 (192-bit random nonces) |
 | Key derivation, MAC, hashing | HKDF-SHA-256, HMAC-SHA-256, SHA-256 |
-| Room passphrase | Argon2id, 64 MiB, 3 passes, 1 lane |
+| Room passphrase | Argon2id (RFC 9106, v0x13), 64 MiB, 3 passes, 1 lane |
 
 What stays classical, because the protocol underneath imposes it or pqbox
 cannot do it:
@@ -35,11 +35,6 @@ cannot do it:
   under a non-extractable WebCrypto key (see Browser hardening). A key that the
   browser never hands to JavaScript is the point, and pqbox, running in
   WebAssembly, cannot hold one.
-- **The passphrase's Argon2id** comes from `@noble/hashes` in the browser and
-  RustCrypto `argon2` in the CLI (same parameters, same output): pqbox 1.0
-  only exposes Argon2id as password hashing with a random salt, while every
-  member must derive the same key from the same passphrase. It moves to pqbox
-  once pqbox exposes Argon2id as a key-derivation function.
 - **Whole-file SHA-256** in the browser (`@noble/hashes`, incremental): an
   integrity checksum inside the encrypted channel, comparable with
   `sha256sum`. Per-chunk hashes come from pqbox.
@@ -48,8 +43,10 @@ cannot do it:
 
 - **Room key**: 256 random bits in the link's `#fragment`. Fragments are never
   sent in HTTP requests, so GitHub Pages does not receive it.
-- **Passphrase** (optional): stretched with Argon2id and mixed into the room
-  key with HKDF. A link without the passphrase is useless.
+- **Passphrase** (optional): normalized to NFKC, stretched with Argon2id
+  (salt: `"veil/v2/passphrase"` || room key; in a dedicated worker in the
+  browser, so the page stays responsive) and mixed into the room key with
+  HKDF. A link without the passphrase is useless.
 - From these, HKDF-SHA-256 derives:
   - a **topic** that changes every UTC day (used to find each other),
   - **sigKey**, an XChaCha20-Poly1305 key sealing signaling envelopes,
