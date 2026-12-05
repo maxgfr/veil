@@ -14,13 +14,13 @@ CLI, goes through [pqbox](https://github.com/maxgfr/pqbox) 1.x (a Rust core,
 compiled to WebAssembly for the browser) and its default suite `pqbox-max`.
 Its hybrids stay secure as long as either half holds:
 
-| Purpose | Algorithm |
-|---|---|
-| Key exchange, sealed boxes | ML-KEM-1024 (FIPS 203) + ECDH P-384, combined with SHA3-256 |
-| Signatures | Composite ML-DSA-87 (FIPS 204) + ECDSA P-384: both must verify |
-| Encryption | XChaCha20-Poly1305 (192-bit random nonces) |
-| Key derivation, MAC, hashing | HKDF-SHA-256, HMAC-SHA-256, SHA-256 |
-| Room passphrase | Argon2id (RFC 9106, v0x13), 64 MiB, 3 passes, 1 lane |
+| Purpose                      | Algorithm                                                      |
+| ---------------------------- | -------------------------------------------------------------- |
+| Key exchange, sealed boxes   | ML-KEM-1024 (FIPS 203) + ECDH P-384, combined with SHA3-256    |
+| Signatures                   | Composite ML-DSA-87 (FIPS 204) + ECDSA P-384: both must verify |
+| Encryption                   | XChaCha20-Poly1305 (192-bit random nonces)                     |
+| Key derivation, MAC, hashing | HKDF-SHA-256, HMAC-SHA-256, SHA-256                            |
+| Room passphrase              | Argon2id (RFC 9106, v0x13), 64 MiB, 3 passes, 1 lane           |
 
 What stays classical, because the protocol underneath imposes it or pqbox
 cannot do it:
@@ -106,15 +106,15 @@ codes since it does not fit in one.
 
 ## Who sees what
 
-| Party | Sees | Does not see |
-|---|---|---|
-| GitHub Pages | That someone loaded the app (IP, user agent) | The room key, anything about rooms |
-| Nostr relays / WebTorrent trackers | Your IP, timing and size of sealed envelopes, a daily topic (a hash) | Content, SDP, who talks to whom (the recipient is encrypted), the room key |
-| STUN servers | Your public IP address | Anything else |
-| A TURN server (if you add one) | Your IP, the other side's IP, traffic volume | Content (DTLS + Veil layer) |
-| Your network / ISP | That you use WebRTC with certain IPs | Content |
-| A member of the room | Your nickname, your IP (direct connection), what you send to the room | Messages after they left (keys rotate) |
-| Someone holding the link (and passphrase) | They can join, which members see in the roster | Past messages (nothing is stored) |
+| Party                                     | Sees                                                                  | Does not see                                                               |
+| ----------------------------------------- | --------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| GitHub Pages                              | That someone loaded the app (IP, user agent)                          | The room key, anything about rooms                                         |
+| Nostr relays / WebTorrent trackers        | Your IP, timing and size of sealed envelopes, a daily topic (a hash)  | Content, SDP, who talks to whom (the recipient is encrypted), the room key |
+| STUN servers                              | Your public IP address                                                | Anything else                                                              |
+| A TURN server (if you add one)            | Your IP, the other side's IP, traffic volume                          | Content (DTLS + Veil layer)                                                |
+| Your network / ISP                        | That you use WebRTC with certain IPs                                  | Content                                                                    |
+| A member of the room                      | Your nickname, your IP (direct connection), what you send to the room | Messages after they left (keys rotate)                                     |
+| Someone holding the link (and passphrase) | They can join, which members see in the roster                        | Past messages (nothing is stored)                                          |
 
 ## Verification (SAS)
 
