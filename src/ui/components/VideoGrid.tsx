@@ -31,7 +31,7 @@ export function Video(props: {
   mirror: boolean;
   testid: string;
   fit: VideoFit;
-  inner?: RefObject<HTMLVideoElement>;
+  inner?: RefObject<HTMLVideoElement | null>;
 }): JSX.Element {
   const own = useRef<HTMLVideoElement>(null);
   const ref = props.inner ?? own;
