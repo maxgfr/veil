@@ -108,6 +108,27 @@ describe("build output", () => {
     const total = initialScripts(dir).reduce((n, f) => n + gzipSync(readFileSync(f)).length, 0);
     expect(total).toBeLessThan(BUDGET_GZIP);
   });
+
+  test("the workers are hashed scripts that share one pqbox chunk, off the first screen", () => {
+    const named = (re: RegExp) => out.files.filter((f) => re.test(f));
+    const [e2ee] = named(/^assets\/e2ee-worker-\w+\.js$/);
+    const [kdf] = named(/^assets\/kdf-worker-\w+\.js$/);
+    const shared = named(/^assets\/worker-shared-\w+\.js$/);
+    expect(e2ee).toBeDefined();
+    expect(kdf).toBeDefined();
+    expect(shared).toHaveLength(1);
+    const chunk = (shared[0] as string).replace("assets/", "./");
+    for (const w of [e2ee, kdf] as string[]) {
+      expect(read(w)).toContain(chunk);
+      expect(initialScripts(dir)).not.toContain(join(dir, w));
+    }
+    // The app names both workers by their hashed URLs.
+    const app = out.files
+      .filter((f) => f.endsWith(".js"))
+      .map(read)
+      .join("\n");
+    for (const w of [e2ee, kdf] as string[]) expect(app).toContain(`./${w}`);
+  });
 });
 
 describe("html audit", () => {

@@ -1,6 +1,6 @@
 [package]
 name = "veil-cli"
-version = "1.0.0"
+version = "1.1.3"
 edition = "2021"
 description = "Command-line client for Veil rooms: send and receive files, and chat, peer-to-peer and end-to-end encrypted"
 license = "MIT"
@@ -17,10 +17,11 @@ rtc = "=0.20.5"
 async-trait = "0.1"
 bytes = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "io-std", "signal"] }
-tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
-pqbox = "1"
-argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+# pqbox-max KEM keys, signatures and sealed boxes, and Argon2id: the xwing suite is not compiled
+# (1.2 for the cargo features).
+pqbox = { version = "1.2", default-features = false, features = ["suite-max", "password"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = "0.10"
 k256 = { version = "0.13", features = ["schnorr"] }
@@ -30,7 +31,7 @@ clap = { version = "4", features = ["derive", "env"] }
 qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
+base64 = "0.23"
 hex = "0.4"
 anyhow = "1"
 unicode-normalization = "0.1"

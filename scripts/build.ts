@@ -116,6 +116,43 @@ export function auditHtml(html: string): void {
   }
 }
 
+/** The module workers, by the name of the URL constant the app is built with. */
+const WORKERS = {
+  __E2EE_WORKER_URL__: "src/workers/e2ee-worker.ts",
+  __KDF_WORKER_URL__: "src/workers/kdf-worker.ts",
+} as const;
+
+/**
+ * Builds the workers as content-hashed module scripts that share their common
+ * code (pqbox) in one chunk; returns each worker's URL by constant name.
+ */
+async function buildWorkers(
+  outdir: string,
+  minify: boolean,
+): Promise<Record<keyof typeof WORKERS, string>> {
+  const res = await Bun.build({
+    entrypoints: Object.values(WORKERS).map((w) => join(ROOT, w)),
+    outdir,
+    minify,
+    splitting: true,
+    target: "browser",
+    format: "esm",
+    naming: { entry: "assets/[name]-[hash].[ext]", chunk: "assets/worker-shared-[hash].[ext]" },
+  });
+  assertOk(res, "worker build");
+  const urls = {} as Record<keyof typeof WORKERS, string>;
+  for (const [name, entry] of Object.entries(WORKERS) as [keyof typeof WORKERS, string][]) {
+    const stem = (entry.split("/").pop() ?? entry).replace(/\.ts$/, "");
+    const out =
+      res.outputs.find(
+        (o) =>
+          o.kind === "entry-point" && (o.path.split(/[\\/]/).pop() ?? "").startsWith(`${stem}-`),
+      ) ?? fail(`no output for ${entry}`);
+    urls[name] = `./${relative(outdir, out.path).split("\\").join("/")}`;
+  }
+  return urls;
+}
+
 export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   const outdir = resolve(ROOT, opts.outdir ?? "dist");
   const minify = opts.minify ?? true;
@@ -128,19 +165,9 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
     asset: "assets/[name]-[hash].[ext]",
   };
 
-  // 1. The E2EE worker is a separate hashed entrypoint; its URL is injected into the app.
-  const worker = await Bun.build({
-    entrypoints: [join(ROOT, "src/workers/e2ee-worker.ts")],
-    outdir,
-    minify,
-    target: "browser",
-    format: "esm",
-    naming: { entry: "assets/[name]-[hash].[ext]" },
-  });
-  assertOk(worker, "worker build");
-  const workerOut =
-    worker.outputs.find((o) => o.kind === "entry-point") ?? fail("no worker output");
-  const workerUrl = `./${relative(outdir, workerOut.path).split("\\").join("/")}`;
+  // 1. The workers (media E2EE, passphrase Argon2id) are separate hashed entrypoints; their
+  //    URLs are injected into the app.
+  const workerUrls = await buildWorkers(outdir, minify);
 
   const noiseAssets = await copyNoiseAssets(outdir);
 
@@ -154,7 +181,8 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
     format: "esm",
     naming,
     define: {
-      __E2EE_WORKER_URL__: JSON.stringify(workerUrl),
+      __E2EE_WORKER_URL__: JSON.stringify(workerUrls.__E2EE_WORKER_URL__),
+      __KDF_WORKER_URL__: JSON.stringify(workerUrls.__KDF_WORKER_URL__),
       __NOISE_ASSETS__: JSON.stringify(noiseAssets),
       "process.env.NODE_ENV": JSON.stringify(minify ? "production" : "development"),
     },

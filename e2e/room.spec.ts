@@ -48,6 +48,41 @@ test("two members chat end to end and see the same verification emojis", async (
   await b.ctx.close();
 });
 
+test("the same passphrase meets in the room, stretched in a worker", async ({ browser }) => {
+  const a = await member(browser);
+  const b = await member(browser);
+  const kdfWorkers = (page: typeof a.page) => {
+    const urls: string[] = [];
+    page.on("worker", (w) => {
+      if (/kdf-worker-\w+\.js$/.test(w.url())) urls.push(w.url());
+    });
+    return urls;
+  };
+  const aWorkers = kdfWorkers(a.page);
+  const bWorkers = kdfWorkers(b.page);
+  await a.page.goto("http://localhost:4173/?nosw");
+  await a.page.getByTestId("new-room").click();
+  await a.page.getByTestId("nick").fill("Ada");
+  await a.page.getByPlaceholder("Leave empty if there is none").fill("ﬁx correct horse");
+  await a.page.getByTestId("enter-room").click();
+  await expect(a.page.getByTestId("room")).toBeVisible();
+  const link = a.page.url();
+  await b.page.goto(link);
+  await b.page.getByTestId("nick").fill("Bob");
+  // NFKC: the ligature and the two letters are the same passphrase.
+  await b.page.getByPlaceholder("Leave empty if there is none").fill("fix correct horse");
+  await b.page.getByTestId("enter-room").click();
+  await closeSheets(b.page);
+  await waitMembers(a.page, 1);
+  await waitMembers(b.page, 1);
+  expect(aWorkers.length).toBeGreaterThan(0);
+  expect(bWorkers.length).toBeGreaterThan(0);
+  expect(a.errors).toEqual([]);
+  expect(b.errors).toEqual([]);
+  await a.ctx.close();
+  await b.ctx.close();
+});
+
 test("a wrong passphrase never reaches the room", async ({ browser }) => {
   const a = await member(browser);
   const b = await member(browser);
