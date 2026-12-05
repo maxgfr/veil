@@ -29,7 +29,8 @@ use webrtc::data_channel::{DataChannel, DataChannelEvent, RTCDataChannelInit};
 use webrtc::media_stream::track_remote::TrackRemote;
 use webrtc::peer_connection::{
     MediaEngine, PeerConnection, PeerConnectionBuilder, PeerConnectionEventHandler, RTCConfigurationBuilder,
-    RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSdpType, RTCSessionDescription, SettingEngine,
+    RTCIceGatheringState, RTCIceServer, RTCPeerConnectionState, RTCSdpType, RTCSessionDescription,
+    SettingEngineBuilder,
 };
 
 pub const LABELS: [&str; 3] = ["ctrl", "chat", "file"];
@@ -381,11 +382,12 @@ async fn run(
     let (internal_tx, mut internal) = mpsc::unbounded_channel();
     let mut media = MediaEngine::default();
     media.register_default_codecs()?;
-    let mut setting = SettingEngine::default();
     // Browsers send 64 KiB+ messages; accept up to the 256 KiB WebRTC norm.
-    setting.set_sctp_max_message_size(
-        rtc::peer_connection::configuration::setting_engine::SctpMaxMessageSize::Bounded(262_144),
-    );
+    let setting = SettingEngineBuilder::new()
+        .with_sctp_max_message_size(rtc::peer_connection::configuration::setting_engine::SctpMaxMessageSize::Bounded(
+            262_144,
+        ))
+        .build();
     let pc = PeerConnectionBuilder::new()
         .with_configuration(RTCConfigurationBuilder::new().with_ice_servers(opts.ice_servers.clone()).build())
         .with_media_engine(media)
