@@ -21,13 +21,13 @@ Terminal users get the same protocol with the [`veil` CLI](#cli).
 4. As soon as one direct connection exists, everything else (new members,
    renegotiation for video) goes through the encrypted peer-to-peer mesh.
 
-| | |
-|---|---|
-| Chat | Plain text, delivery receipts, typing indicator. Messages live in memory only. |
-| Files | No size limit. Streamed from disk to disk in 63 KiB chunks, SHA-256 per chunk and per file, resumes after a disconnection. **Send files** opens a files room (`…/veil/#files/<key>`): no camera or microphone, just a drop zone and every transfer with its progress. Call rooms have the same Files view in a side panel. |
-| Calls | Camera, microphone, screen sharing; pick the devices and test the microphone in Settings. Media frames are end-to-end encrypted (Encoded Transforms) when the browser supports it, shown by the **E2EE media** badge. |
-| Rooms | No participant cap: a partial mesh (about 6 links each) relays data; video goes to the most recent speakers when a device's uplink runs out. |
-| Verify | Compare 4 emojis with someone to rule out any interception, even by someone holding the link. |
+|        |                                                                                                                                                                                                                                                                                                                            |
+| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chat   | Plain text, delivery receipts, typing indicator. Messages live in memory only.                                                                                                                                                                                                                                             |
+| Files  | No size limit. Streamed from disk to disk in 63 KiB chunks, SHA-256 per chunk and per file, resumes after a disconnection. **Send files** opens a files room (`…/veil/#files/<key>`): no camera or microphone, just a drop zone and every transfer with its progress. Call rooms have the same Files view in a side panel. |
+| Calls  | Camera, microphone, screen sharing; pick the devices and test the microphone in Settings. Media frames are end-to-end encrypted (Encoded Transforms) when the browser supports it, shown by the **E2EE media** badge.                                                                                                      |
+| Rooms  | No participant cap: a partial mesh (about 6 links each) relays data; video goes to the most recent speakers when a device's uplink runs out.                                                                                                                                                                               |
+| Verify | Compare 4 emojis with someone to rule out any interception, even by someone holding the link.                                                                                                                                                                                                                              |
 
 ### Cryptography
 
