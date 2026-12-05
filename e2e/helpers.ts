@@ -42,11 +42,24 @@ export async function member(
   extra: BrowserContextOptions = {},
 ): Promise<Member> {
   const isChromium = browser.browserType().name() === "chromium";
+  const isWebKit = browser.browserType().name() === "webkit";
   const ctx = await browser.newContext({
-    ...(isChromium ? { permissions: ["camera", "microphone"] } : {}),
+    ...(isChromium || isWebKit ? { permissions: ["camera", "microphone"] } : {}),
     acceptDownloads: true,
     ...extra,
   });
+  if (isWebKit) {
+    // Playwright's WebKit (since 1.65) cannot resolve another context's mDNS (`.local`) host
+    // candidates, so two members never connect. With a capture running, WebKit gathers plain
+    // host addresses instead, as Safari does once a page has camera or microphone access.
+    await ctx.addInitScript(() => {
+      if (window !== window.top) return;
+      void navigator.mediaDevices
+        ?.getUserMedia({ audio: true })
+        .then((s) => Object.assign(window, { __veilTestCapture: s }))
+        .catch(() => {});
+    });
+  }
   await ctx.addInitScript(
     ({ s, once }) => {
       if (once && sessionStorage.getItem("veil.test.seeded")) return;
