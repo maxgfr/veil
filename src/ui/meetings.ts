@@ -189,7 +189,10 @@ export function meetingStore(
         sealed === null
           ? []
           : await sealer.open(sealed).then(
-              (plain) => { opened = plain; return readMeetings(plain, now()); },
+              (plain) => {
+                opened = plain;
+                return readMeetings(plain, now());
+              },
               () => null,
             );
       unreadable.value = stored === null;
@@ -198,7 +201,9 @@ export function meetingStore(
         try {
           const upgraded = await sealer.seal(opened);
           if (storage.getItem(KEY) === sealed) storage.setItem(KEY, upgraded);
-        } catch { /* retain the authenticated historical record */ }
+        } catch {
+          /* retain the authenticated historical record */
+        }
       }
       // Lists from earlier versions (or a tab of one still open): seal them in, then drop them.
       const older: Meeting[] = [];

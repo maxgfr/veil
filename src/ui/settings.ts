@@ -219,7 +219,9 @@ async function bringBackTurn(sealer: Sealer): Promise<void> {
       try {
         const upgraded = await sealer.seal(credential);
         if (localStorage.getItem(TURN_KEY) === raw) localStorage.setItem(TURN_KEY, upgraded);
-      } catch { /* keep the old ciphertext on failure */ }
+      } catch {
+        /* keep the old ciphertext on failure */
+      }
     }
     sealedCredential = credential;
     if (settings.value.turn === turn)

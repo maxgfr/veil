@@ -1,7 +1,7 @@
-import { encrypt as pqEncrypt, decrypt as pqDecrypt, generateKey } from "pqbox";
 import { describe, expect, test } from "bun:test";
 import type { SealedStore } from "llm-connect/sealed-store";
-import { fromUtf8, utf8, concat, toB64u } from "../crypto/bytes";
+import { generateKey, decrypt as pqDecrypt, encrypt as pqEncrypt } from "pqbox";
+import { concat, fromUtf8, toB64u, utf8 } from "../crypto/bytes";
 import { newRoomKey, roomLink } from "../crypto/room";
 import {
   followOtherTabs,
@@ -152,8 +152,11 @@ const sealedStore = (k: Uint8Array | null): Pick<SealedStore, "seal" | "unseal">
   },
   async unseal(name, r) {
     if (!k || !(r instanceof Uint8Array) || r[0] !== 3) return null;
-    try { return fromUtf8(new Uint8Array(pqDecrypt(k, r.subarray(1), { aad: utf8(name) }))); }
-    catch { return null; }
+    try {
+      return fromUtf8(new Uint8Array(pqDecrypt(k, r.subarray(1), { aad: utf8(name) })));
+    } catch {
+      return null;
+    }
   },
 });
 const sealer: Sealer = sealerFor("veil.meetings.v3", sealedStore(key));
