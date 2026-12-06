@@ -31,10 +31,9 @@ cannot do it:
 - **Nostr event signatures** (BIP-340 Schnorr over secp256k1, SHA-256 event
   ids, NIP-01). The Nostr keys are throwaway; the content they sign is an
   envelope already sealed and signed with pqbox.
-- **Stored meetings and TURN password**: llm-connect's `sealedStore`, AES-256-GCM
-  under a non-extractable WebCrypto key (see Browser hardening). A key that the
-  browser never hands to JavaScript is the point, and pqbox, running in
-  WebAssembly, cannot hold one.
+- **Stored meetings and TURN password**: llm-connect's `sealedStore`, PQBox XChaCha20-Poly1305
+  under a random key in IndexedDB (see Browser hardening). It protects an
+  isolated ciphertext, not a full browser-profile copy or same-origin script.
 - **Whole-file SHA-256** in the browser (`@noble/hashes`, incremental): an
   integrity checksum inside the encrypted channel, comparable with
   `sha256sum`. Per-chunk hashes come from pqbox.
@@ -161,8 +160,8 @@ attempt shows up as emojis that don't match.
   the same trust as the browser holding the open room, and it never leaves the
   device (the `.ics` file is built in the page). Every `maxgfr.github.io` site
   shares this origin's storage, so the meetings and the TURN password are
-  stored sealed by llm-connect's `sealedStore` (AES-GCM under a
-  non-extractable key kept in IndexedDB, `veil-sealed`), never in clear.
+  stored sealed by llm-connect's `sealedStore` (PQBox under a
+  random key kept in IndexedDB, `veil-sealed`), never in clear.
   Messages live in memory;
   received files go to the location you choose, or to the origin's private
   storage until you save them (cleared on the next visit).

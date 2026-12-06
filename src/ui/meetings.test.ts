@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import type { SealedStore } from "llm-connect";
-import { fromUtf8, utf8 } from "../crypto/bytes";
+import type { SealedStore } from "llm-connect/sealed-store";
+import { generateKey, decrypt as pqDecrypt, encrypt as pqEncrypt } from "pqbox";
+import { concat, fromUtf8, toB64u, utf8 } from "../crypto/bytes";
 import { newRoomKey, roomLink } from "../crypto/room";
 import {
   followOtherTabs,
@@ -138,29 +139,44 @@ function sharedStorage(): MeetingStorage & { data: Map<string, string> } {
   };
 }
 
-// sealedStore's seal/unseal without IndexedDB: one key per test file, shared by its "tabs".
-const key = crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-  "encrypt",
-  "decrypt",
-]);
-const sealedStore = (k: Promise<CryptoKey> | null): Pick<SealedStore, "seal" | "unseal"> => ({
+// A shared dummy PQBox key, standing in for the IndexedDB-backed store.
+const key = generateKey();
+const sealedStore = (k: Uint8Array | null): Pick<SealedStore, "seal" | "unseal"> => ({
   async seal(name, value) {
     if (!k) throw new Error("no IndexedDB");
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const params = { name: "AES-GCM", iv, additionalData: utf8(name) };
-    return { v: 2, iv, ciphertext: await crypto.subtle.encrypt(params, await k, utf8(value)) };
+    const body = pqEncrypt(k, utf8(value), { aad: utf8(name) });
+    const record = new Uint8Array(1 + body.length);
+    record[0] = 3;
+    record.set(body, 1);
+    return record;
   },
   async unseal(name, r) {
-    if (!k || !r) return null;
-    const params = { name: "AES-GCM", iv: r.iv, additionalData: utf8(name) };
+    if (!k || !(r instanceof Uint8Array) || r[0] !== 3) return null;
     try {
-      return fromUtf8(new Uint8Array(await crypto.subtle.decrypt(params, await k, r.ciphertext)));
+      return fromUtf8(new Uint8Array(pqDecrypt(k, r.subarray(1), { aad: utf8(name) })));
     } catch {
       return null;
     }
   },
 });
 const sealer: Sealer = sealerFor("veil.meetings.v3", sealedStore(key));
+test("reads and upgrades the historical unprefixed meeting format", async () => {
+  const old = toB64u(concat(new Uint8Array(12), new Uint8Array(16)));
+  const historical = sealerFor("veil.meetings.v3", {
+    ...sealedStore(key),
+    async unseal(name, record) {
+      if (record && typeof record === "object" && "v" in record && record.v === 2) return "[]";
+      return sealedStore(key).unseal(name, record);
+    },
+  });
+  const storage = sharedStorage();
+  storage.setItem("veil.meetings.v3", old);
+  await meetingStore(storage, () => NOW, historical).refresh();
+  const updated = storage.getItem("veil.meetings.v3") ?? "";
+  expect(updated.startsWith("pq3:")).toBe(true);
+  expect(await historical.open(updated)).toBe("[]");
+});
+
 const tab = (storage: MeetingStorage | null) => meetingStore(storage, () => NOW, sealer);
 /** A store's first read of storage has settled. */
 const opened = async (s: MeetingStore) => {
@@ -366,10 +382,7 @@ describe("meetingStore never writes over a stored list it cannot read", () => {
 
   test("a list sealed under a key this tab does not have is never replaced", async () => {
     const storage = sharedStorage();
-    const otherKey = crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, [
-      "encrypt",
-      "decrypt",
-    ]);
+    const otherKey = generateKey();
     const other = sealerFor("veil.meetings.v3", sealedStore(otherKey));
     const x = meeting();
     const raw = await other.seal(JSON.stringify([x]));

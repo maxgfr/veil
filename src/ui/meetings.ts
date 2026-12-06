@@ -184,15 +184,27 @@ export function meetingStore(
     if (!storage) return null;
     try {
       const sealed = storage.getItem(KEY);
+      let opened: string | null = null;
       const stored =
         sealed === null
           ? []
           : await sealer.open(sealed).then(
-              (plain) => readMeetings(plain, now()),
+              (plain) => {
+                opened = plain;
+                return readMeetings(plain, now());
+              },
               () => null,
             );
       unreadable.value = stored === null;
       if (!stored) return null;
+      if (sealed !== null && opened !== null && sealer.needsMigration?.(sealed)) {
+        try {
+          const upgraded = await sealer.seal(opened);
+          if (storage.getItem(KEY) === sealed) storage.setItem(KEY, upgraded);
+        } catch {
+          /* retain the authenticated historical record */
+        }
+      }
       // Lists from earlier versions (or a tab of one still open): seal them in, then drop them.
       const older: Meeting[] = [];
       const merged: string[] = [];
