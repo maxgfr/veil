@@ -59,12 +59,17 @@ export function generateKey(): Bytes {
 /** XChaCha20-Poly1305 with a random 192-bit nonce: header || nonce || ciphertext || tag. */
 export function encrypt(key: Uint8Array, plaintext: Uint8Array, aad?: Uint8Array): Bytes {
   if (key.length !== 32) throw new Error("AEAD key must be 32 bytes");
-  return bytes(pqbox.encrypt(key, plaintext, aad ? { aad } : {}));
+  return bytes(
+    pqbox.encrypt(key, plaintext, { algorithm: "xchacha20poly1305", ...(aad ? { aad } : {}) }),
+  );
 }
 
 /** Throws AeadError for anything that does not authenticate. */
 export function decrypt(key: Uint8Array, sealed: Uint8Array, aad?: Uint8Array): Bytes {
   try {
+    // PQBox's generic reader supports other AEAD algorithms. The Veil wire
+    // protocol accepts only XChaCha20-Poly1305 (algorithm byte 0x01 in PQB).
+    if (sealed.length < AEAD_OVERHEAD || sealed[5] !== 0x01) throw new AeadError();
     return bytes(pqbox.decrypt(key, sealed, aad ? { aad } : {}));
   } catch {
     throw new AeadError();

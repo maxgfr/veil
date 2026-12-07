@@ -31,6 +31,7 @@ export function Room(props: {
   session: RoomSession;
   link: string;
   mode: RoomMode;
+  inviteOnEntry: boolean;
   onLeave: () => void;
   /** Another room's link was opened while in this one. */
   otherRoom?: { onOpen: () => void; onDismiss: () => void } | null;
@@ -140,13 +141,15 @@ export function Room(props: {
     return () => removeEventListener("keydown", key);
   }, [pinned]);
 
-  // Open the invite sheet right away when you are alone in a brand-new room.
+  // Only the creator should be prompted to invite people. Someone following
+  // a link is waiting for the sender and must not have their file view covered.
   useEffect(() => {
+    if (!props.inviteOnEntry) return;
     const t = setTimeout(() => {
       if (s.room.members.size === 0) setShare(true);
     }, 1200);
     return () => clearTimeout(t);
-  }, [s]);
+  }, [s, props.inviteOnEntry]);
 
   return (
     <div

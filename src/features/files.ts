@@ -133,6 +133,7 @@ interface OutgoingInternal {
   hashed: number;
   digest: string | null;
   streams: Map<string, StreamState>;
+  requested: Set<string>;
 }
 
 export class Files {
@@ -161,6 +162,7 @@ export class Files {
       hashed: 0,
       digest: null,
       streams: new Map(),
+      requested: new Set(),
     });
     await this.d.send({ type: "file-offer", ...meta });
     this.d.onChange();
@@ -238,10 +240,16 @@ export class Files {
     if (out.digest) return out.digest;
     const total = chunkCount(out.pub.size);
     while (out.hashed < total) {
-      out.hasher.update(await readChunk(out.pub.file, out.hashed));
-      out.hashed++;
+      const index = out.hashed;
+      const data = await readChunk(out.pub.file, index);
+      // Another recipient may have hashed this chunk while our read was pending.
+      if (out.hashed === index) {
+        out.hasher.update(data);
+        out.hashed++;
+      }
     }
-    out.digest = toHex(out.hasher.digest());
+    // A concurrent digest caller can have finalized the shared hasher already.
+    out.digest ??= toHex(out.hasher.digest());
     return out.digest;
   }
 
@@ -255,17 +263,19 @@ export class Files {
     const total = chunkCount(out.pub.size);
     if (msg.t === "req") {
       if (msg.from > total) return;
+      out.requested.add(peer.remoteId);
       void this.stream(peer, out, msg.from).catch((err) =>
         console.debug("[veil] file stream", err),
       );
     } else if (msg.t === "ack") {
+      if (!out.requested.has(peer.remoteId) || msg.upto > total) return;
       const st = out.streams.get(peer.remoteId);
       if (st && msg.upto > st.acked && msg.upto <= st.sent) {
         st.acked = msg.upto;
         st.wake?.();
       }
       out.pub.progress.set(peer.remoteId, Math.min(out.pub.size, msg.upto * CHUNK_SIZE));
-      if (msg.upto >= total) {
+      if (msg.upto === total) {
         out.pub.done.add(peer.remoteId);
         out.streams.delete(peer.remoteId);
       }
@@ -363,8 +373,14 @@ export class Files {
   /** A link came (back) up: resume what we were receiving from that member. */
   onLinkUp(peerId: string): void {
     for (const inc of this.incoming.values()) {
-      if (inc.pub.from === peerId && (inc.pub.state === "paused" || inc.pub.state === "waiting"))
-        this.request(inc);
+      if (inc.pub.from !== peerId) continue;
+      if (inc.pub.state === "paused" || inc.pub.state === "waiting") this.request(inc);
+      else if (inc.pub.state === "done") {
+        // The link may have vanished after the verified save but before delivery confirmation.
+        void this.d.peer(peerId)?.send("file", {
+          json: { t: "ack", id: inc.pub.id, upto: inc.pub.next } satisfies FileCtrl,
+        });
+      }
     }
     this.d.onChange();
   }
@@ -468,7 +484,8 @@ export class Files {
     inc.hasher.update(data);
     p.next++;
     p.received += data.length;
-    if (p.next % ACK_EVERY === 0 || p.next === chunkCount(p.size)) {
+    // The final acknowledgement means fully verified and saved, not just the last chunk.
+    if (p.next < chunkCount(p.size) && p.next % ACK_EVERY === 0) {
       void peer.send("file", { json: { t: "ack", id: p.id, upto: p.next } satisfies FileCtrl });
     }
     const now = Date.now();
@@ -490,8 +507,6 @@ export class Files {
     if (p.next !== msg.chunks || msg.chunks !== chunkCount(p.size)) return;
     p.state = "verifying";
     this.d.onChange();
-    if (p.next === 0)
-      void peer.send("file", { json: { t: "ack", id: p.id, upto: 0 } satisfies FileCtrl });
     const digest = toHex(inc.hasher.digest());
     if (digest !== msg.sha256) {
       await this.fail(inc, "failed", "Integrity check failed (SHA-256 mismatch)");
@@ -510,6 +525,8 @@ export class Files {
     inc.sink = null;
     p.state = "done";
     p.rate = 0;
+    // Send the existing final ACK only after the digest and the sink both succeeded.
+    void peer.send("file", { json: { t: "ack", id: p.id, upto: p.next } satisfies FileCtrl });
     this.d.require(p.from, false);
     this.d.onChange();
   }
@@ -524,7 +541,13 @@ export class Files {
     inc.pub.error = error;
     const sink = inc.sink;
     inc.sink = null;
-    if (wasActive) this.d.require(inc.pub.from, false);
+    if (wasActive) {
+      if (state === "failed")
+        void this.d.peer(inc.pub.from)?.send("file", {
+          json: { t: "cancel", id: inc.pub.id } satisfies FileCtrl,
+        });
+      this.d.require(inc.pub.from, false);
+    }
     this.d.onChange();
     await sink?.abort().catch(() => {});
   }

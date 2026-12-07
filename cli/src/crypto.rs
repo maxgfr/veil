@@ -79,6 +79,11 @@ pub fn encrypt(key: &[u8; 32], plaintext: &[u8], aad: &[u8]) -> Vec<u8> {
 }
 
 pub fn decrypt(key: &[u8; 32], sealed: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+    let (header, _) =
+        pqbox::format::expect(sealed, pqbox::format::Kind::AeadCiphertext).map_err(|_| anyhow!("decryption failed"))?;
+    if header.suite != pqbox::aead::Algorithm::XChaCha20Poly1305 as u8 {
+        return Err(anyhow!("decryption failed"));
+    }
     pqbox::aead::decrypt(key, sealed, aad).map(|pt| pt.to_vec()).map_err(|_| anyhow!("decryption failed"))
 }
 
@@ -349,6 +354,9 @@ mod tests {
         assert_eq!(sealed.len(), 5 + 46, "pqbox AEAD overhead");
         assert_eq!(&sealed[..3], b"PQB");
         assert_eq!(decrypt(&key, &sealed, b"aad").unwrap(), b"hello");
+        let other =
+            pqbox::aead::encrypt(pqbox::aead::Algorithm::Aes256Gcm, &key, b"hello", b"aad", &mut rng()).unwrap();
+        assert!(decrypt(&key, &other, b"aad").is_err(), "only XChaCha20-Poly1305");
         assert!(decrypt(&key, &sealed, b"other").is_err(), "aad");
         assert!(decrypt(&random(), &sealed, b"aad").is_err(), "wrong key");
         for i in [0, 5, 20, sealed.len() - 1] {

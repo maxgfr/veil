@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as pqbox from "pqbox";
 import { fromHex, randomBytes, toHex, utf8 } from "./bytes";
 import {
   AeadError,
@@ -63,6 +64,14 @@ describe("pqbox adapter", () => {
     expect(() => decrypt(key, sealed, utf8("other"))).toThrow(AeadError);
     expect(() => decrypt(key, sealed.slice(0, 20), utf8("topic"))).toThrow(AeadError);
     expect(() => decrypt(generateKey(), sealed, utf8("topic"))).toThrow(AeadError);
+  });
+
+  test("the room wire accepts only its specified AEAD algorithm", () => {
+    const key = generateKey();
+    const plaintext = utf8("file");
+    expect(decrypt(key, encrypt(key, plaintext))).toEqual(plaintext);
+    const other = pqbox.encrypt(key, plaintext, { algorithm: "aes256gcm" });
+    expect(() => decrypt(key, other)).toThrow(AeadError);
   });
 
   test("signatures verify, and fail for another message, key or a flipped bit", () => {

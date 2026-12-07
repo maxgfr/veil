@@ -20,11 +20,12 @@ import { checkSupport } from "./support";
 
 type Route =
   | { name: "home"; notice?: string }
-  | { name: "lobby"; key: Uint8Array; passphrase: string; mode: RoomMode }
+  | { name: "lobby"; key: Uint8Array; passphrase: string; mode: RoomMode; created: boolean }
   | {
       name: "room";
       key: Uint8Array;
       mode: RoomMode;
+      created: boolean;
       session: RoomSession;
       RoomView: typeof import("./screens/Room").Room;
     };
@@ -45,7 +46,7 @@ function homeRoute(): Route {
 function routeFromHash(): Route {
   const key = parseRoomLink(location.hash);
   return key
-    ? { name: "lobby", key, passphrase: "", mode: parseRoomMode(location.hash) }
+    ? { name: "lobby", key, passphrase: "", mode: parseRoomMode(location.hash), created: false }
     : homeRoute();
 }
 
@@ -81,6 +82,7 @@ export function App(): JSX.Element {
               key,
               passphrase: r.name === "lobby" ? r.passphrase : "",
               mode: parseRoomMode(location.hash),
+              created: false,
             }
           : homeRoute(),
       );
@@ -94,10 +96,10 @@ export function App(): JSX.Element {
     if (route.name === "lobby") void loadRoom();
   }, [route.name]);
 
-  const goLobby = (key: Uint8Array, passphrase: string, mode: RoomMode) => {
+  const goLobby = (key: Uint8Array, passphrase: string, mode: RoomMode, created = false) => {
     history.pushState(null, "", `#${roomFragment(key, mode)}`);
     setError(null);
-    setRoute({ name: "lobby", key, passphrase, mode });
+    setRoute({ name: "lobby", key, passphrase, mode, created });
   };
 
   const goHome = () => {
@@ -105,7 +107,7 @@ export function App(): JSX.Element {
     setRoute({ name: "home" });
   };
 
-  const join = async (key: Uint8Array, mode: RoomMode, c: LobbyChoice) => {
+  const join = async (key: Uint8Array, mode: RoomMode, c: LobbyChoice, created: boolean) => {
     const unsupported = await checkSupport();
     if (unsupported) {
       setError(unsupported);
@@ -124,7 +126,7 @@ export function App(): JSX.Element {
         audio: c.audio,
         video: c.video,
       });
-      setRoute({ name: "room", key, mode, session, RoomView: Room });
+      setRoute({ name: "room", key, mode, created, session, RoomView: Room });
     } catch (err) {
       console.error(err);
       setError("Could not open the room. Check your connection and try again.");
@@ -137,7 +139,7 @@ export function App(): JSX.Element {
   if (route.name === "home") {
     screen = (
       <Home
-        onCreate={(passphrase, mode) => goLobby(newRoomKey(), passphrase, mode)}
+        onCreate={(passphrase, mode) => goLobby(newRoomKey(), passphrase, mode, true)}
         onJoin={(key, passphrase, mode) => goLobby(key, passphrase, mode)}
         newLink={(mode) => linkFor(newRoomKey(), mode)}
         onSettings={() => setSettingsOpen(true)}
@@ -153,7 +155,7 @@ export function App(): JSX.Element {
         busy={busy}
         error={error}
         onBack={goHome}
-        onJoin={(c) => void join(route.key, route.mode, c)}
+        onJoin={(c) => void join(route.key, route.mode, c, route.created)}
       />
     );
   } else {
@@ -164,6 +166,7 @@ export function App(): JSX.Element {
         session={session}
         link={linkFor(route.key, route.mode)}
         mode={route.mode}
+        inviteOnEntry={route.created}
         onLeave={() => {
           void session.leave();
           setNextRoom(null);
@@ -176,7 +179,13 @@ export function App(): JSX.Element {
               setNextRoom(null);
               // The address bar already shows the new link.
               setError(null);
-              setRoute({ name: "lobby", key: nextRoom.key, passphrase: "", mode: nextRoom.mode });
+              setRoute({
+                name: "lobby",
+                key: nextRoom.key,
+                passphrase: "",
+                mode: nextRoom.mode,
+                created: false,
+              });
             },
             onDismiss: () => {
               setNextRoom(null);

@@ -189,10 +189,11 @@ pub fn on_sender_ctrl(
         }
         "ack" => {
             let upto = msg["upto"].as_u64()?;
-            if let Some(tx) = file.acks.get(peer_id) {
-                let _ = tx.send(upto);
+            if upto > file.total() {
+                return None;
             }
-            if upto >= file.total() && !file.done.iter().any(|d| d == peer_id) {
+            let _ = file.acks.get(peer_id)?.send(upto);
+            if upto == file.total() && !file.done.iter().any(|d| d == peer_id) {
                 file.done.push(peer_id.to_string());
                 file.acks.remove(peer_id);
                 return Some(SenderUpdate::Delivered { peer_id: peer_id.to_string(), file: file.name.clone() });
@@ -280,7 +281,7 @@ impl IncomingFile {
         self.hasher.update(data);
         self.next += 1;
         self.received += data.len() as u64;
-        if self.next.is_multiple_of(ACK_EVERY) || self.next == self.total() {
+        if self.next < self.total() && self.next.is_multiple_of(ACK_EVERY) {
             room.send_file(&self.from, Frame::Json(json!({"t": "ack", "id": self.id, "upto": self.next})));
         }
         Some(ReceiveUpdate::Progress { bytes: self.received, size: self.size })
@@ -296,9 +297,6 @@ impl IncomingFile {
             self.out = Some(out);
             return None;
         }
-        if chunks == 0 {
-            room.send_file(&self.from, Frame::Json(json!({"t": "ack", "id": self.id, "upto": 0})));
-        }
         let actual = hex::encode(std::mem::replace(&mut self.hasher, Hasher::new(Algorithm::Sha256)).finalize());
         if actual != digest {
             drop(out);
@@ -306,8 +304,12 @@ impl IncomingFile {
             return Some(ReceiveUpdate::Failed("integrity check failed (SHA-256 mismatch)".into()));
         }
         if let Err(e) = out.flush() {
+            drop(out);
+            let _ = std::fs::remove_file(&self.path);
             return Some(ReceiveUpdate::Failed(e.to_string()));
         }
+        // The final ACK means the whole file was verified and flushed successfully.
+        room.send_file(&self.from, Frame::Json(json!({"t": "ack", "id": self.id, "upto": chunks})));
         Some(ReceiveUpdate::Done { path: self.path.clone(), sha256: actual })
     }
 

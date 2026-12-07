@@ -5,6 +5,8 @@
  * rotation (listening on today and yesterday) and filters what is ours.
  */
 
+import { toHex, utf8 } from "../crypto/bytes";
+import { sha256 } from "../crypto/pq";
 import { utcDay } from "../crypto/room";
 import type { RoomSecrets } from "../crypto/secrets";
 import { EnvelopeOpener, type EnvelopeSigner, type Outgoing, sealEnvelope } from "./envelope";
@@ -58,6 +60,7 @@ export const defaultTransportFactory: TransportFactory = (
 
 const NETWORK: readonly TransportName[] = ["nostr", "torrent"];
 const DEDUP_MS = 5 * 60_000;
+const MAX_SEEN = 4096;
 
 export interface MuxHandlers {
   onEnvelope(wire: string, topic: Uint8Array, via: TransportName): void;
@@ -95,13 +98,19 @@ export class SignalMux {
   }
 
   private deliver(wire: string, topic: Uint8Array, via: TransportName): void {
-    // The sealed part starts with a random nonce, so its prefix identifies the envelope.
-    const key = `${topic[0]}:${topic[1]}:${wire.slice(0, 60)}`;
+    if (wire.length > 100_000) return;
+    // Deduplicate whole envelopes, not merely their prefixes. The authenticated
+    // replay guard still runs in EnvelopeOpener after this best-effort cache.
+    const key = `${toHex(topic)}:${toHex(sha256(utf8(wire)))}`;
     const now = Date.now();
     if (this.seen.has(key)) return;
     this.seen.set(key, now);
-    if (this.seen.size > 2048)
+    if (this.seen.size > MAX_SEEN / 2)
       for (const [k, t] of this.seen) if (now - t > DEDUP_MS) this.seen.delete(k);
+    for (const k of this.seen.keys()) {
+      if (this.seen.size <= MAX_SEEN) break;
+      this.seen.delete(k);
+    }
     this.handlers.onEnvelope(wire, topic, via);
   }
 

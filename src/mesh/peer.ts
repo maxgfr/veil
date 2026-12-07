@@ -174,8 +174,12 @@ export class Peer {
       dc.binaryType = "arraybuffer";
       dc.bufferedAmountLowThreshold = LOW_WATER;
       dc.onmessage = (e) => this.onMessage(label, e.data as ArrayBuffer | string);
-      dc.onclose = () => {
-        if (label === "ctrl") this.close("channel closed");
+      // Every lane is required. A closed file channel cannot reopen by itself:
+      // retire the link so the room can establish a new authenticated session and resume.
+      dc.onclose = () => this.close(`${label} channel closed`);
+      dc.onerror = (e) => {
+        e.preventDefault();
+        this.close(`${label} channel error`);
       };
       if (label === "ctrl") dc.onopen = () => void this.startHandshake();
       this.channels[label] = dc;
@@ -506,9 +510,22 @@ export class Peer {
     const p = this.tx[label].then(async () => {
       const chan = this.secureChannels[label];
       const dc = this.channels[label];
-      if (!chan || dc?.readyState !== "open") return;
+      if (!chan) return;
+      if (dc?.readyState !== "open") {
+        if (this.state !== "closed") this.close(`${label} channel closed`);
+        return;
+      }
       const sealed = await chan.encrypt(encodeFrame(frame));
-      if (dc.readyState === "open") dc.send(sealed);
+      if (dc.readyState !== "open") {
+        if (this.state !== "closed") this.close(`${label} channel closed`);
+        return;
+      }
+      try {
+        dc.send(sealed);
+      } catch (err) {
+        this.log(err);
+        this.close(`${label} channel error`);
+      }
     });
     this.tx[label] = p.catch(() => {});
     return p;

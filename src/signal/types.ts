@@ -1,5 +1,8 @@
 /** Signaling: how two strangers holding the same room link find each other. */
 
+/** The envelope limit is 100 KB, leaving room for JSON/event metadata. */
+export const MAX_FRAME = 128 * 1024;
+
 export type TransportName = "nostr" | "torrent" | "manual";
 export type TransportState = "off" | "connecting" | "online" | "error";
 

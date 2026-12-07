@@ -35,7 +35,7 @@ export default defineConfig({
     {
       name: "webkit",
       use: { ...devices["Desktop Safari"] },
-      testMatch: /(room|manual)\.spec\.ts/,
+      testMatch: /(room|manual|files-mode)\.spec\.ts/,
     },
     {
       name: "mobile-chrome",

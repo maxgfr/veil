@@ -496,6 +496,7 @@ export class Room {
       if (id && this.peers.get(id) === peer) {
         this.peers.delete(id);
         this.events.linkDown?.(id);
+        this.resetHello(false);
       }
     } else if (state === "connected" && id && this.peers.get(id) === peer) {
       this.onLinkUp(peer);

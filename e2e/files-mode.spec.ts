@@ -117,3 +117,161 @@ test("in a call room, an offered file shows a badge and the Files panel lists it
   await a.ctx.close();
   await b.ctx.close();
 });
+
+test("a file link survives missing relay messages and retains its secret fragment", async ({
+  browser,
+}) => {
+  const a = await member(browser);
+  const b = await member(browser);
+  await b.ctx.addInitScript(() => {
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  });
+  await a.page.goto("http://localhost:4173/?nosw");
+  await a.page.getByTestId("send-files").click();
+  await a.page.getByTestId("nick").fill("Ada");
+  await a.page.getByTestId("enter-room").click();
+  await closeSheets(a.page);
+  const link = a.page.url();
+  expect(new URL(link).hash).toMatch(/^#files\/[A-Za-z0-9_-]{43}$/);
+  const data = Buffer.from("relay retry — verified file");
+  await a.page.getByTestId("files-input").setInputFiles({
+    name: "retry.txt",
+    mimeType: "text/plain",
+    buffer: data,
+  });
+  // For this browser only, drop the first two outbound relay events (ordinary lost packets).
+  let dropped = 0;
+  await b.page.routeWebSocket("**/relay", (ws) => {
+    const remote = ws.connectToServer();
+    ws.onMessage((message) => {
+      if (typeof message === "string" && JSON.parse(message)[0] === "EVENT" && dropped < 2) {
+        dropped++;
+        return;
+      }
+      remote.send(message);
+    });
+  });
+  await joinRoom(b, link, "Bob");
+  await b.page.waitForTimeout(1500);
+  await expect(b.page.getByTestId("share-sheet")).not.toBeVisible();
+  const panel = b.page.getByTestId("files-panel");
+  await panel.getByTestId("file-accept").click({ timeout: 45_000 });
+  await expect(panel.locator("[data-testid=file-card][data-state=done]")).toBeVisible();
+  const download = b.page.waitForEvent("download");
+  await panel.getByTestId("file-save").click();
+  expect(readFileSync(await (await download).path())).toEqual(data);
+  expect(dropped).toBe(2);
+  await expect(a.page.getByTestId("files-panel").getByTestId("file-card")).toContainText(
+    "Delivered to 1",
+  );
+  expect(a.errors).toEqual([]);
+  expect(b.errors).toEqual([]);
+  await a.ctx.close();
+  await b.ctx.close();
+});
+
+test("a closed file data channel reconnects and resumes a verified transfer", async ({
+  browser,
+  browserName,
+}) => {
+  const a = await member(browser);
+  const b = await member(browser);
+  await b.ctx.addInitScript(() => {
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+    let interrupted = false;
+    const create = RTCPeerConnection.prototype.createDataChannel;
+    RTCPeerConnection.prototype.createDataChannel = function (label, options) {
+      const dc = create.call(this, label, options);
+      if (label === "file") {
+        dc.addEventListener("message", () => {
+          if (!interrupted) {
+            interrupted = true;
+            dc.close();
+          }
+        });
+      }
+      return dc;
+    };
+  });
+  await a.page.goto("http://localhost:4173/?nosw");
+  await a.page.getByTestId("send-files").click();
+  await a.page.getByTestId("nick").fill("Ada");
+  await a.page.getByTestId("enter-room").click();
+  await closeSheets(a.page);
+  await joinRoom(b, a.page.url(), "Bob");
+  await closeSheets(b.page);
+  await waitMembers(a.page, 1);
+  const data = Buffer.alloc(4 * 1024 * 1024 + 19, 123);
+  await a.page.getByTestId("files-input").setInputFiles({
+    name: "resume.bin",
+    mimeType: "application/octet-stream",
+    buffer: data,
+  });
+  const panel = b.page.getByTestId("files-panel");
+  await panel.getByTestId("file-accept").click();
+  await expect(panel.locator("[data-testid=file-card][data-state=done]")).toBeVisible({
+    timeout: 75_000,
+  });
+  const download = b.page.waitForEvent("download");
+  await panel.getByTestId("file-save").click();
+  expect(sha(readFileSync(await (await download).path()))).toBe(sha(data));
+  await expect(a.page.getByTestId("files-panel").getByTestId("file-card")).toContainText(
+    "Delivered to 1",
+  );
+  // WebKit can report a native diagnostic when a remote channel closes mid-write.
+  const unexpected = (errors: string[]) =>
+    browserName === "webkit"
+      ? errors.filter((e) => e !== "Error sending binary data through RTCDataChannel.")
+      : errors;
+  expect(unexpected(a.errors)).toEqual([]);
+  expect(unexpected(b.errors)).toEqual([]);
+  await a.ctx.close();
+  await b.ctx.close();
+});
+
+test("two recipients can download the same file concurrently and verify identical bytes", async ({
+  browser,
+}) => {
+  const a = await member(browser);
+  const b = await member(browser);
+  const c = await member(browser);
+  for (const person of [b, c]) {
+    await person.ctx.addInitScript(() => {
+      delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+    });
+  }
+  await a.page.goto("http://localhost:4173/?nosw");
+  await a.page.getByTestId("send-files").click();
+  await a.page.getByTestId("nick").fill("Ada");
+  await a.page.getByTestId("enter-room").click();
+  await closeSheets(a.page);
+  const link = a.page.url();
+  await Promise.all([joinRoom(b, link, "Bob"), joinRoom(c, link, "Charlie")]);
+  await Promise.all([closeSheets(b.page), closeSheets(c.page)]);
+  await waitMembers(a.page, 2);
+  const data = Buffer.alloc(2 * 1024 * 1024 + 31, 15);
+  await a.page.getByTestId("files-input").setInputFiles({
+    name: "shared.bin",
+    mimeType: "application/octet-stream",
+    buffer: data,
+  });
+  await Promise.all(
+    [b, c].map(async (person) => {
+      const panel = person.page.getByTestId("files-panel");
+      await panel.getByTestId("file-accept").click();
+      await expect(panel.locator("[data-testid=file-card][data-state=done]")).toBeVisible({
+        timeout: 45_000,
+      });
+      const download = person.page.waitForEvent("download");
+      await panel.getByTestId("file-save").click();
+      expect(sha(readFileSync(await (await download).path()))).toBe(sha(data));
+    }),
+  );
+  await expect(a.page.getByTestId("files-panel").getByTestId("file-card")).toContainText(
+    "Delivered to 2",
+  );
+  for (const person of [a, b, c]) {
+    expect(person.errors).toEqual([]);
+    await person.ctx.close();
+  }
+});

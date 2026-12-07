@@ -282,7 +282,7 @@ describe("peer", () => {
     expect(signals.length).toBe(3);
   });
 
-  test("a connected pair sends its offer once", async () => {
+  test("a connected pair stops retransmitting its offer once answered", async () => {
     const [ia, ib] = await Promise.all([createIdentity(), createIdentity()]);
     const bindKey = randomBytes(32);
     const offers: Description[] = [];
@@ -308,8 +308,12 @@ describe("peer", () => {
       events([], () => a),
     );
     await until(() => a.state === "connected" && b.state === "connected");
+    // Under load a legitimate retry can happen before the first answer.
+    // Whatever the count at connection, it must not grow after that.
+    const before = offers.length;
+    expect(before).toBeGreaterThanOrEqual(1);
     await wait(180);
-    expect(offers.length).toBe(1);
+    expect(offers.length).toBe(before);
     a.close();
     b.close();
   });

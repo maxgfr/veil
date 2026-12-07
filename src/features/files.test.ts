@@ -111,6 +111,45 @@ describe("files", () => {
     await until(() => a.outgoing.get(out.id)?.pub.done.size === 1);
   });
 
+  test("delivery is confirmed only after verification and the file is saved", async () => {
+    const { a, b, B } = setup();
+    const data = randomBytes(CHUNK_SIZE + 7);
+    const out = await a.offer(new Blob([data]), "confirmed.bin");
+    const s = testSink();
+    let finish!: () => void;
+    const saving = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    b.accept(out.id, {
+      ...s.sink,
+      close: async () => {
+        await saving;
+        return s.sink.close();
+      },
+    });
+    await until(() => b.incoming.get(out.id)?.pub.state === "verifying");
+    expect(out.done.has(B)).toBe(false);
+    finish();
+    await until(() => out.done.has(B));
+    expect(s.bytes()).toEqual(data);
+    expect(b.incoming.get(out.id)?.pub.state).toBe("done");
+  });
+
+  test("a disk write failure never confirms delivery", async () => {
+    const { a, b, B } = setup();
+    const out = await a.offer(new Blob([randomBytes(CHUNK_SIZE)]), "failed.bin");
+    const s = testSink();
+    b.accept(out.id, {
+      ...s.sink,
+      close: async () => {
+        throw new Error("disk full");
+      },
+    });
+    await until(() => b.incoming.get(out.id)?.pub.state === "failed");
+    expect(out.done.has(B)).toBe(false);
+    expect(s.aborted()).toBe(true);
+  });
+
   test("a corrupted chunk fails the transfer and aborts the sink", async () => {
     const { a, b } = setup({ corruptIndex: 2 });
     const out = await a.offer(new Blob([randomBytes(5 * CHUNK_SIZE)]), "x");
