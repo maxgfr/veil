@@ -21,7 +21,7 @@ tokio-tungstenite = { version = "0.30", features = ["rustls-tls-webpki-roots"] }
 futures-util = "0.3"
 # pqbox-max KEM keys, signatures and sealed boxes, and Argon2id: the xwing suite is not compiled
 # (1.2 for the cargo features).
-pqbox = { version = "1.2.1", default-features = false, features = ["suite-max", "password"] }
+pqbox = { version = "1.4.0", default-features = false, features = ["suite-max", "password"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = "0.10"
 k256 = { version = "0.13", features = ["schnorr"] }

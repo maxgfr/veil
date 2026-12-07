@@ -206,8 +206,10 @@ pub fn spawn_tracker(url: String, peer_id: String, inbound: Inbound) -> mpsc::Un
                                 Some(to) => json!({"action": "announce", "info_hash": key(topic), "peer_id": peer_id, "to_peer_id": to,
                                     "offer_id": b64u(&random::<15>()), "answer": {"type": "answer", "sdp": wire}}).to_string(),
                                 None => {
-                                    let offers: Vec<Value> = (0..10).map(|_| json!({"offer_id": b64u(&random::<15>()), "offer": {"type": "offer", "sdp": wire}})).collect();
-                                    json!({"action": "announce", "info_hash": key(topic), "peer_id": peer_id, "numwant": 10, "offers": offers}).to_string()
+                                    // Keep the broadcast below common public tracker frame limits.
+                                    let copies = (60_000 / (wire.len() + 128)).clamp(1, 10);
+                                    let offers: Vec<Value> = (0..copies).map(|_| json!({"offer_id": b64u(&random::<15>()), "offer": {"type": "offer", "sdp": wire}})).collect();
+                                    json!({"action": "announce", "info_hash": key(topic), "peer_id": peer_id, "numwant": copies, "offers": offers}).to_string()
                                 }
                             }),
                         };
