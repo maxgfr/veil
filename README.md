@@ -9,8 +9,9 @@ Terminal users get the same protocol with the [`veil` CLI](#cli).
 ## How it works
 
 1. **New room** creates a random 256-bit key. The link is `…/veil/#<key>`: the
-   part after `#` never leaves your browser, so neither GitHub Pages nor any
-   relay ever sees it.
+   part after `#` is never sent with a request, so neither GitHub Pages nor any
+   relay ever sees it (your browser history does keep it, see
+   [SECURITY.md](SECURITY.md#known-limits)).
 2. Share the link (copy, QR code, or the system share sheet). An optional
    passphrase is mixed into the key, so the link and the passphrase can travel
    on two different channels.

@@ -189,9 +189,17 @@ attempt shows up as emojis that don't match.
   but anything that can run code in this origin (malware, a shared account,
   another `maxgfr.github.io` site you visit) can have the browser unseal it
   and join that room. The same holds for a TURN password.
-- **No forward secrecy inside a sender-key period**: a member who stays in the
-  room can decrypt everything sent under keys they received. Rotation bounds
-  this to 10 minutes or 10,000 messages and cuts off departed members.
+- **No forward secrecy while you stay in the room**: every sender key is sealed
+  to a member's KEM key, which lasts as long as their session, and frames pass
+  through other members. Someone who recorded those frames and later takes the
+  memory of a device still in the room can open everything sent to it since it
+  joined. Rotation cuts off departed members; it does not protect the past.
+  Leaving the room drops those keys.
+- **The link stays in the address bar**: while a room is open, and in the browser
+  history afterwards. The part after `#` is not sent to any website, but a
+  browser that syncs its history copies it to the sync service, and an extension
+  allowed to read tabs sees it. A passphrase is never in the link; use one, or a
+  private window, when that matters.
 - **Large calls**: without an SFU, video is limited by each device's uplink;
   Veil degrades to audio for the least recent speakers rather than refusing.
 - **Browser trust**: the app is only as safe as the files GitHub Pages serves.
