@@ -433,9 +433,7 @@ export class RoomSession {
 
   /** Media is end-to-end encrypted with everyone we are sending to or receiving from. */
   mediaE2ee(): boolean {
-    if (!this.media.e2ee) return false;
-    for (const id of this.media.remote.keys()) if (!this.media.pairE2ee(id)) return false;
-    return true;
+    return this.media.allE2ee();
   }
 
   // ── actions ───────────────────────────────────────────────────────────────

@@ -328,6 +328,17 @@ export class Media {
     return this.e2ee && this.d.memberE2ee(peerId);
   }
 
+  /**
+   * Everyone we send media to or receive media from supports it. A member who only watches
+   * sends no track but still gets ours, over DTLS alone when their browser cannot do better.
+   */
+  allE2ee(): boolean {
+    if (!this.e2ee) return false;
+    for (const id of [...this.senders.keys(), ...this.remote.keys()])
+      if (!this.pairE2ee(id)) return false;
+    return true;
+  }
+
   private attachTransform(
     target: WithStreams<RTCRtpSender> | WithStreams<RTCRtpReceiver>,
     op: "encrypt" | "decrypt",

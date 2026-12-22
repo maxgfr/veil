@@ -199,7 +199,11 @@ afterEach(() => {
 });
 
 /** A Media linked to fake members; `caps` and `media` stand for their presence. */
-function setup(members: string[], quality: ScreenQuality = "detail") {
+function setup(
+  members: string[],
+  quality: ScreenQuality = "detail",
+  e2ee: { mode: "none" | "script"; members: string[] } = { mode: "none", members: [] },
+) {
   const caps = new Map<string, string[]>();
   const media = new Map<string, MediaState>();
   const published: MediaState[] = [];
@@ -215,13 +219,13 @@ function setup(members: string[], quality: ScreenQuality = "detail") {
     peer: (id) => peers.get(id),
     keys: {} as SenderKeys,
     memberMedia: (id) => media.get(id),
-    memberE2ee: () => false,
+    memberE2ee: (id) => e2ee.members.includes(id),
     memberCaps: (id) => caps.get(id) ?? [],
     screenQuality: () => quality,
     publish: (s) => published.push(s),
     onChange: () => {},
     workerUrl: "",
-    mode: "none",
+    mode: e2ee.mode,
     preferredDevices: () => ({ audio: "", video: "" }),
   });
   live.push(m);
@@ -229,6 +233,21 @@ function setup(members: string[], quality: ScreenQuality = "detail") {
   const peer = (id: string) => peers.get(id) as Peer;
   return { m, caps, media, published, pc, peer };
 }
+
+describe("the E2EE media badge", () => {
+  test("a member who only watches, without support, counts: they get our frames", async () => {
+    // Bob's link has no Encoded Transforms, so nothing is attached to it.
+    const { m } = setup(["bob"], "detail", { mode: "script", members: [] });
+    await m.start({ audio: false, video: false });
+    expect(m.pairE2ee("bob")).toBe(false);
+    expect(m.allE2ee()).toBe(false);
+  });
+
+  test("it needs our own support, and holds with nobody else there", () => {
+    expect(setup([], "detail", { mode: "script", members: [] }).m.allE2ee()).toBe(true);
+    expect(setup([], "detail", { mode: "none", members: [] }).m.allE2ee()).toBe(false);
+  });
+});
 
 describe("media screen sending", () => {
   test("a capable link gets a third sender with the screen; the camera stays on video", async () => {
