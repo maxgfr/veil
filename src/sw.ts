@@ -5,8 +5,8 @@
  * available" and only then asks it to take over, so a call is never
  * interrupted by an update.
  *
- * Earlier versions downloaded on-device models (WebLLM's `webllm/*`,
- * transformers.js's `transformers-cache`): activating deletes them.
+ * Only `veil-*` caches are ours: the origin is shared with other apps, which
+ * keep their on-device models in `webllm/*` and `transformers-cache`.
  */
 
 // A module: these interfaces stay local rather than merge with the DOM's.
@@ -34,11 +34,8 @@ interface FetchEvent extends ExtendableEvent {
 const sw = self as unknown as SwScope;
 const CACHE = `veil-${__SW_VERSION__}`;
 const PRECACHE = __PRECACHE__;
-/** What an older version left behind: its build and the on-device models. */
-const stale = (key: string) =>
-  (key.startsWith("veil-") && key !== CACHE) ||
-  key.startsWith("webllm/") ||
-  key === "transformers-cache";
+/** The builds older versions left behind. */
+const stale = (key: string) => key.startsWith("veil-") && key !== CACHE;
 
 sw.addEventListener("install", (e) => {
   // Past the HTTP cache: a shell cached minutes earlier names scripts the new deploy removed.
