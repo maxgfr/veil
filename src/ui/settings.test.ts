@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { defaultSettings, parseSettings, settleWithin } from "./settings";
+import {
+  adoptStored,
+  defaultSettings,
+  followOtherTabs,
+  parseSettings,
+  settings,
+  settleWithin,
+} from "./settings";
 
 describe("parseSettings ai", () => {
   test("keeps valid values", () => {
@@ -93,6 +100,29 @@ describe("parseSettings language", () => {
   test("anything else falls back to the browser's", () => {
     expect(parseSettings(JSON.stringify({ language: "<b>" })).language).toBe("");
     expect(parseSettings(JSON.stringify({ language: 7 })).language).toBe("");
+  });
+});
+
+describe("another tab", () => {
+  test("what it saved is taken over, not written over", async () => {
+    settings.value = { ...defaultSettings(), nick: "Old" };
+    await adoptStored(JSON.stringify({ ...defaultSettings(), nick: "Ana", stun: [] }));
+    expect(settings.value.nick).toBe("Ana");
+    expect(settings.value.stun).toEqual([]);
+  });
+
+  test("a storage cleared elsewhere leaves this tab what it has", async () => {
+    settings.value = { ...defaultSettings(), nick: "Ana" };
+    await adoptStored(null);
+    expect(settings.value.nick).toBe("Ana");
+  });
+
+  test("the keys of the other sites of this origin are ignored", () => {
+    const target = new EventTarget();
+    followOtherTabs(target);
+    settings.value = { ...defaultSettings(), nick: "Ana" };
+    target.dispatchEvent(Object.assign(new Event("storage"), { key: "kanbo.settings" }));
+    expect(settings.value.nick).toBe("Ana");
   });
 });
 

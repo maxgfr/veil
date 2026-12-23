@@ -113,7 +113,8 @@ export interface RoomEvents {
   /** Our own or someone else's sender key changed (media keys follow). */
   keys?(): void;
   memberJoined?(peerId: string): void;
-  memberLeft?(peerId: string): void;
+  /** `said`: they said goodbye. Otherwise they only stopped answering, and may come back. */
+  memberLeft?(peerId: string, said: boolean): void;
   /** A link died before it was ever secured, for a network reason (not glare, not a leave). */
   linkFailed?(peerId: string, reason: string): void;
   /** A connection could not even be created (no WebRTC, a malformed STUN/TURN URL). */
@@ -801,7 +802,7 @@ export class Room {
     const now = Date.now();
     for (const m of [...this.members.values()]) {
       if (now - m.lastSeen > MEMBER_TIMEOUT_MS && !this.peers.get(m.peerId)?.ready)
-        this.removeMember(m.peerId);
+        this.removeMember(m.peerId, false);
     }
     await this.publishPresence();
   }
@@ -822,7 +823,7 @@ export class Room {
     this.ownPresence = await this.gossip.publish("presence", utf8(JSON.stringify(presence)));
   }
 
-  private removeMember(peerId: string): void {
+  private removeMember(peerId: string, said = true): void {
     const had = this.members.delete(peerId);
     this.presenceFrames.delete(peerId);
     this.keys.forget(peerId);
@@ -840,7 +841,7 @@ export class Room {
     }
     if (!had) return;
     this.emitMembers();
-    this.events.memberLeft?.(peerId);
+    this.events.memberLeft?.(peerId, said);
     // Forward secrecy for the group: the departed member never gets our next key.
     this.scheduleRotation(500);
   }

@@ -6,6 +6,7 @@ import {
   type Rect,
   recordingNames,
   spotlightLayout,
+  Track,
 } from "./recorder";
 
 describe("gridLayout", () => {
@@ -128,6 +129,33 @@ describe("pickMime", () => {
   test("null when nothing is supported", () => {
     expect(pickMime(() => false, "video")).toBeNull();
     expect(pickMime(() => false, "audio")).toBeNull();
+  });
+});
+
+describe("Track", () => {
+  test("a disk that fills up is reported at once, one time", async () => {
+    const rec = { state: "inactive", ondataavailable: null } as unknown as MediaRecorder;
+    const seen = { reports: 0, aborts: 0 };
+    const track = new Track(
+      rec,
+      {
+        kind: "opfs",
+        write: () => Promise.reject(new DOMException("full", "QuotaExceededError")),
+        close: async () => "blob:x",
+        abort: async () => {
+          seen.aborts++;
+        },
+      },
+      () => {
+        seen.reports++;
+      },
+    );
+    for (let i = 0; i < 3; i++)
+      rec.ondataavailable?.({ data: new Blob(["chunk"]) } as unknown as BlobEvent);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(seen.reports).toBe(1);
+    expect(await track.finish()).toBeNull();
+    expect(seen.aborts).toBe(1);
   });
 });
 

@@ -13,6 +13,8 @@ export interface ChatMessage {
   mine: boolean;
   /** Members who confirmed receipt (only tracked for our own messages). */
   delivered: Set<string>;
+  /** Members in the room when we sent it; empty when nobody was there yet. */
+  to: Set<string>;
   /** Set when the message announces a file. */
   fileId?: string;
 }
@@ -21,6 +23,8 @@ export interface ChatDeps {
   peerId: string;
   send(msg: AppMessage): Promise<void>;
   onChange(): void;
+  /** The members in the room now. */
+  audience?(): Iterable<string>;
   now?: () => number;
 }
 
@@ -28,6 +32,32 @@ const TYPING_TTL_MS = 5000;
 const TYPING_THROTTLE_MS = 2500;
 const RECEIPT_BATCH_MS = 800;
 const MAX_HISTORY = 5000;
+/** A pasted text goes out as at most this many messages; beyond, it belongs in a file. */
+export const MAX_PARTS = 10;
+/** How far back, and how often, an unconfirmed message is sent again to someone who is back. */
+const RESEND_LAST = 100;
+const RESEND_TRIES = 4;
+
+const isHighSurrogate = (c: number) => c >= 0xd800 && c <= 0xdbff;
+
+/**
+ * Cuts a text into messages the protocol takes, losing nothing: after a line break if there is one
+ * in the second half, else after a space, else anywhere but inside an emoji.
+ */
+export function splitText(text: string, max = MAX_CHAT_LENGTH): string[] {
+  const out: string[] = [];
+  let rest = text;
+  while (rest.length > max) {
+    const head = rest.slice(0, max);
+    let cut = head.lastIndexOf("\n") + 1;
+    if (cut <= max / 2) cut = head.lastIndexOf(" ") + 1;
+    if (cut <= max / 2) cut = isHighSurrogate(head.charCodeAt(max - 1)) ? max - 1 : max;
+    out.push(rest.slice(0, cut));
+    rest = rest.slice(cut);
+  }
+  if (rest) out.push(rest);
+  return out;
+}
 
 export function newMessageId(): string {
   return toB64u(randomBytes(12));
@@ -39,6 +69,7 @@ export class Chat {
   readonly typing = new Map<string, number>();
   private pendingReceipts: string[] = [];
   private receiptTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly resent = new Map<string, number>();
   private lastTypingSent = 0;
   private typingOn = false;
   private readonly now: () => number;
@@ -47,27 +78,63 @@ export class Chat {
     this.now = d.now ?? Date.now;
   }
 
-  /** Returns the message, or null if empty. Long texts are cut at the protocol limit. */
+  /** Returns the message (the first one, for a text longer than the protocol takes), or null if empty. */
   async sendText(raw: string): Promise<ChatMessage | null> {
-    const text = raw.replace(/\s+$/u, "").slice(0, MAX_CHAT_LENGTH);
+    const text = raw.trimEnd();
     if (!text.trim()) return null;
-    const msg: ChatMessage = {
-      id: newMessageId(),
-      author: this.d.peerId,
-      text,
-      ts: this.now(),
-      mine: true,
-      delivered: new Set(),
-    };
-    this.push(msg);
+    const ts = this.now();
+    // One millisecond apart: the parts stay in order whichever arrives first.
+    const parts = splitText(text).map(
+      (part, i): ChatMessage => ({
+        id: newMessageId(),
+        author: this.d.peerId,
+        text: part,
+        ts: ts + i,
+        mine: true,
+        delivered: new Set(),
+        to: new Set(this.d.audience?.()),
+      }),
+    );
+    for (const msg of parts) this.push(msg);
     this.typingOn = false;
-    await this.d.send({ type: "chat", id: msg.id, text, ts: msg.ts });
-    return msg;
+    for (const msg of parts) await this.transmit(msg);
+    return parts[0] ?? null;
+  }
+
+  private transmit(m: ChatMessage): Promise<void> {
+    return this.d.send({ type: "chat", id: m.id, text: m.text, ts: m.ts });
+  }
+
+  /**
+   * A member arrived, or a link to them came back: sends again what they were here for and never
+   * confirmed (the network dropped), and what we wrote before anyone was in the room. Everyone
+   * else already has it, and drops the copy by its id.
+   */
+  async resendTo(peerId: string): Promise<void> {
+    const due = this.messages.slice(-RESEND_LAST).filter((m) => {
+      if (!m.mine || m.fileId || m.delivered.has(peerId)) return false;
+      return m.to.size > 0 ? m.to.has(peerId) : m.delivered.size === 0;
+    });
+    for (const m of due) {
+      const tries = this.resent.get(m.id) ?? 0;
+      if (tries >= RESEND_TRIES) continue;
+      this.resent.set(m.id, tries + 1);
+      await this.transmit(m);
+    }
   }
 
   /** Records a local system-ish entry (e.g. a file we offered). */
   addFileEntry(author: string, fileId: string, mine: boolean, ts = this.now()): void {
-    this.push({ id: `file-${fileId}`, author, text: "", ts, mine, delivered: new Set(), fileId });
+    this.push({
+      id: `file-${fileId}`,
+      author,
+      text: "",
+      ts,
+      mine,
+      delivered: new Set(),
+      to: new Set(),
+      fileId,
+    });
   }
 
   setTyping(on: boolean): void {
@@ -82,12 +149,24 @@ export class Chat {
   onApp(author: string, msg: AppMessage): void {
     switch (msg.type) {
       case "chat": {
-        if (this.ids.has(msg.id)) return;
+        if (this.ids.has(msg.id)) {
+          // Sent again, so our receipt got lost: confirm again.
+          this.queueReceipt(msg.id);
+          return;
+        }
         // Clamp a remote clock that is far off, so ordering stays sane.
         const now = this.now();
         const ts = Math.abs(msg.ts - now) > 5 * 60_000 ? now : msg.ts;
         this.typing.delete(author);
-        this.push({ id: msg.id, author, text: msg.text, ts, mine: false, delivered: new Set() });
+        this.push({
+          id: msg.id,
+          author,
+          text: msg.text,
+          ts,
+          mine: false,
+          delivered: new Set(),
+          to: new Set(),
+        });
         this.queueReceipt(msg.id);
         return;
       }
@@ -142,12 +221,16 @@ export class Chat {
     this.messages.splice(i, 0, m);
     if (this.messages.length > MAX_HISTORY) {
       const dropped = this.messages.shift();
-      if (dropped) this.ids.delete(dropped.id);
+      if (dropped) {
+        this.ids.delete(dropped.id);
+        this.resent.delete(dropped.id);
+      }
     }
     this.d.onChange();
   }
 
   private queueReceipt(id: string): void {
+    if (this.pendingReceipts.includes(id)) return;
     this.pendingReceipts.push(id);
     if (this.receiptTimer) return;
     this.receiptTimer = setTimeout(() => {

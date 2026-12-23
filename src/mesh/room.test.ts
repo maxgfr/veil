@@ -77,6 +77,7 @@ interface Internals {
   scheduleHello(delay: number): void;
   helloCount: number;
   nextHelloAt: number;
+  heartbeat(): Promise<void>;
 }
 
 /** A room with no transport: what it sends is recorded, what it hears is handed to it. */
@@ -297,6 +298,43 @@ describe("room", () => {
     inner.onTransports(status("online"));
     expect(inner.helloCount).toBe(0);
     expect(inner.nextHelloAt - Date.now()).toBeLessThanOrEqual(3000);
+  });
+
+  test("a member who goes silent is told apart from one who says goodbye", async () => {
+    const left: [string, boolean][] = [];
+    const room = await Room.create(
+      {
+        roomKey: newRoomKey(),
+        secrets: await deriveRoomSecrets(newRoomKey()),
+        nick: "Solo",
+        PC: FakePC,
+        signal: OFFLINE,
+      },
+      { memberLeft: (id, said) => void left.push([id, said]) },
+    );
+    rooms.push(room);
+    const inner = room as unknown as Internals;
+    for (const peerId of [LOW, HIGH])
+      room.members.set(peerId, {
+        peerId,
+        nick: "Someone",
+        e2ee: false,
+        caps: [],
+        idPub: new Uint8Array(),
+        kemPub: new Uint8Array(),
+        media: { audio: false, video: false, screen: false },
+        joinedAt: 0,
+        lastSeen: peerId === LOW ? 0 : Date.now(),
+      });
+    await inner.heartbeat();
+    inner.onSignal(
+      { v: 2, id: "id", from: HIGH, ts: Date.now(), kind: "bye", idPub: "", sig: "" },
+      "nostr",
+    );
+    expect(left).toEqual([
+      [LOW, false],
+      [HIGH, true],
+    ]);
   });
 
   test("a stopped room no longer listens for the page waking up", async () => {

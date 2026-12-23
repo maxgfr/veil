@@ -104,3 +104,46 @@ test("a wrong passphrase never reaches the room", async ({ browser }) => {
   await a.ctx.close();
   await b.ctx.close();
 });
+
+test("what is written before anyone comes is delivered, however long", async ({ browser }) => {
+  const a = await member(browser);
+  const b = await member(browser);
+  const link = await createRoom(a, "Ada");
+  await say(a.page, "Start without me, back in five");
+  await expect(a.page.getByTestId("message")).toContainText("Goes out when someone joins");
+  // Longer than one message of the protocol: nothing may be cut without a word.
+  const long = `${"All of this has to arrive.\n".repeat(700)}The end.`;
+  await say(a.page, long);
+
+  await joinRoom(b, link, "Bob");
+  await closeSheets(b.page);
+  await waitMembers(b.page, 1);
+  await openChat(b.page);
+  const messages = b.page.getByTestId("messages");
+  await expect(messages).toContainText("Start without me, back in five", { timeout: 30_000 });
+  await expect(messages).toContainText("The end.");
+  const words = (await messages.innerText()).match(/All of this has to arrive\./g);
+  expect(words).toHaveLength(700);
+  await expect(a.page.locator(".msg.mine .receipt .tabular").first()).toHaveText("1");
+  await a.ctx.close();
+  await b.ctx.close();
+});
+
+test("a message being written survives the chat panel, and Back keeps the room's link", async ({
+  browser,
+}) => {
+  const a = await member(browser);
+  const link = await createRoom(a, "Ada");
+  await openChat(a.page);
+  await a.page.getByTestId("composer").fill("half a thought");
+  await a.page.getByTestId("toggle-chat").click();
+  await expect(a.page.getByTestId("composer")).toHaveCount(0);
+  await openChat(a.page);
+  await expect(a.page.getByTestId("composer")).toHaveValue("half a thought");
+
+  await a.page.evaluate(() => history.back());
+  await a.page.waitForTimeout(300);
+  await expect(a.page.getByTestId("room")).toBeVisible();
+  expect(a.page.url()).toBe(link);
+  await a.ctx.close();
+});

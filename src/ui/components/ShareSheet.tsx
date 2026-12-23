@@ -2,7 +2,7 @@ import type { JSX } from "preact";
 import { useMemo, useRef, useState } from "preact/hooks";
 import { ManualParts, PART_CHARS, splitManual } from "../../signal/manual";
 import type { RoomSession } from "../session";
-import { CopyButton, copyText } from "./CopyButton";
+import { CopyButton } from "./CopyButton";
 import { Icon } from "./Icons";
 import { QrCode, QrSequence } from "./QrCode";
 import { QrScanner } from "./QrScanner";
@@ -91,7 +91,7 @@ function ManualConnect(props: { session: RoomSession }): JSX.Element {
   const [input, setInput] = useState("");
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+
   const [scanStatus, setScanStatus] = useState("");
   const collected = useRef(new ManualParts());
   // Post-quantum signed codes are about 15 KB: more than one QR code holds, so they loop as parts.
@@ -157,14 +157,7 @@ function ManualConnect(props: { session: RoomSession }): JSX.Element {
               data-testid={`manual-${code.kind}`}
               aria-label="Code"
             />
-            <button
-              type="button"
-              class="btn btn-secondary"
-              onClick={async () => setCopied(await copyText(code.code))}
-            >
-              <Icon name={copied ? "check" : "copy"} size={18} />
-              {copied ? "Copied" : "Copy"}
-            </button>
+            <CopyButton text={code.code} />
           </div>
         </div>
       )}

@@ -164,7 +164,8 @@ attempt shows up as emojis that don't match.
   random key kept in IndexedDB, `veil-sealed`), never in clear.
   Messages live in memory;
   received files go to the location you choose, or to the origin's private
-  storage until you save them (cleared on the next visit).
+  storage until you save them (cleared when you next join a room, except the
+  files of another tab that is still open).
 - Dependencies are pinned with a lockfile; GitHub Actions are pinned by commit.
 
 ## Known limits

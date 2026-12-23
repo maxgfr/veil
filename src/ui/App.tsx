@@ -73,6 +73,8 @@ export function App(): JSX.Element {
         // Never drop a live room for a link: ask first. The same room's link changes nothing.
         if (key && encodeRoomKey(key) !== encodeRoomKey(r.key))
           setNextRoom({ key, mode: parseRoomMode(location.hash) });
+        // Back, or a cut link: the address keeps the room's link, so a reload does not lose it.
+        else if (!key) history.replaceState(null, "", `#${roomFragment(r.key, r.mode)}`);
         return;
       }
       setRoute((r) =>
@@ -103,6 +105,7 @@ export function App(): JSX.Element {
   };
 
   const goHome = () => {
+    setError(null);
     history.pushState(null, "", location.pathname + location.search);
     setRoute({ name: "home" });
   };
@@ -126,6 +129,12 @@ export function App(): JSX.Element {
         audio: c.audio,
         video: c.video,
       });
+      // Back was pressed (or another link opened) while the room was opening.
+      const now = current.current;
+      if (now.name !== "lobby" || encodeRoomKey(now.key) !== encodeRoomKey(key)) {
+        void session.leave();
+        return;
+      }
       setRoute({ name: "room", key, mode, created, session, RoomView: Room });
     } catch (err) {
       console.error(err);

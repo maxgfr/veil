@@ -22,6 +22,7 @@ function fileName(started: number, part: RecordingPart): string {
 export function RecordingSheet(props: {
   files: RecordingFiles | null;
   onClose: () => void;
+  onSaved: (files: RecordingFiles) => void;
   /** Set when the recording was stopped to leave the room. */
   onLeave?: (() => void) | undefined;
 }): JSX.Element {
@@ -50,6 +51,7 @@ export function RecordingSheet(props: {
                       href={url}
                       download={name}
                       data-testid={`recording-${part}`}
+                      onClick={() => props.onSaved(f)}
                     >
                       <Icon name="download" size={16} />
                       Save

@@ -14,8 +14,11 @@ import {
   clearTemporaryFiles,
   Files,
   type Incoming,
+  NO_SPACE,
   type Outgoing,
   pickSink,
+  type Unfinished,
+  UnreadableFile,
 } from "../features/files";
 import { detectE2ee, Media, rtcConfigFor, SCREEN_TRACK_CAP } from "../features/media";
 import { Recorder, type RecorderSource, type RecordingUrls } from "../features/recorder";
@@ -63,7 +66,12 @@ export type RecordingState = "idle" | "recording" | "stopping";
 /** The files of a finished recording, with when it started (for their names). */
 export interface RecordingFiles extends RecordingUrls {
   started: number;
+  /** One of its files was saved, or there is none to save. */
+  saved: boolean;
 }
+
+/** Offers are sent again this long after a link comes up, once for several links. */
+const REANNOUNCE_MS = 500;
 
 const NO_MEDIA: MediaState = { audio: false, video: false, screen: false };
 
@@ -89,6 +97,8 @@ export class RoomSession {
   readonly recording = signal<RecordingState>("idle");
   chatOpen = false;
   filesVisible = false;
+  /** The message being written: closing the chat panel must not lose it. */
+  draft = "";
   transports: TransportStatus[] = [];
   links: LinkInfo[] = [];
   readonly verified = new Set<string>();
@@ -112,6 +122,9 @@ export class RoomSession {
   private everConnected = false;
   private left = false;
   private recorder: Recorder | null = null;
+  /** Finished recordings, kept until one of their files is saved and another recording starts. */
+  private readonly finished = new Map<Recorder, RecordingFiles>();
+  private reannounceTimer: ReturnType<typeof setTimeout> | undefined;
   /** Our camera (or screen) and microphone as one stream, kept stable for the recorder. */
   private readonly selfStream = new MediaStream();
   /** Who was recording at the last members update, to announce changes. */
@@ -125,7 +138,12 @@ export class RoomSession {
     this.badge = badge.emojis.slice(0, 3);
     this.badgeNames = badge.names.slice(0, 3);
     const send = (m: AppMessage) => room.send(m);
-    this.chat = new Chat({ peerId: room.peerId, send, onChange: () => this.changed() });
+    this.chat = new Chat({
+      peerId: room.peerId,
+      send,
+      onChange: () => this.changed(),
+      audience: () => room.members.keys(),
+    });
     this.files = new Files({
       peerId: room.peerId,
       send,
@@ -194,8 +212,12 @@ export class RoomSession {
           if (session) session.manualCode.value = { code, kind };
         },
         linkUp: (peer) => {
-          session?.files.onLinkUp(peer.remoteId);
-          if (session?.room.members.has(peer.remoteId)) session.media.onLinkUp(peer);
+          if (!session) return;
+          session.files.onLinkUp(peer.remoteId);
+          if (session.room.members.has(peer.remoteId)) {
+            session.media.onLinkUp(peer);
+            session.catchUp(peer.remoteId);
+          }
         },
         linkDown: (id) => {
           session?.files.onLinkDown(id);
@@ -205,10 +227,13 @@ export class RoomSession {
         ctrl: (peer, msg) => session?.media.onCtrl(peer, msg),
         file: (peer, frame) => session?.files.onFrame(peer, frame),
         keys: () => session?.media.onKeys(),
-        memberJoined: () => void session?.files.reannounce(),
-        memberLeft: (id) => {
+        memberJoined: (id) => {
+          session?.files.onMemberJoined(id);
+          session?.catchUp(id);
+        },
+        memberLeft: (id, said) => {
           if (!session) return;
-          session.files.onMemberLeft(id);
+          session.files.onMemberLeft(id, said);
           session.chat.forget(id);
           session.verified.delete(id);
         },
@@ -242,6 +267,16 @@ export class RoomSession {
 
   get peerId(): string {
     return this.room.peerId;
+  }
+
+  /** Someone is new, or reachable again: what they missed meanwhile goes out once more. */
+  private catchUp(peerId: string): void {
+    if (this.room.blocked.has(peerId)) return;
+    void this.chat.resendTo(peerId);
+    this.reannounceTimer ??= setTimeout(() => {
+      this.reannounceTimer = undefined;
+      void this.files.reannounce();
+    }, REANNOUNCE_MS);
   }
 
   /** Coalesces change notifications into one render per frame. */
@@ -361,7 +396,8 @@ export class RoomSession {
         this.chat.addFileEntry(author, msg.id, false);
         if (!this.filesVisible) {
           this.pendingFiles.value++;
-          this.toast(`${this.nickOf(author)} wants to send you ${msg.name}`);
+          const name = this.files.incoming.get(msg.id)?.pub.name ?? "a file";
+          this.toast(`${this.nickOf(author)} wants to send you ${name}`);
         }
       }
     } else if (msg.type === "file-cancel") {
@@ -444,8 +480,13 @@ export class RoomSession {
 
   async offerFiles(list: Iterable<File>): Promise<void> {
     for (const f of list) {
-      const out = await this.files.offer(f);
-      this.chat.addFileEntry(this.peerId, out.id, true);
+      try {
+        const out = await this.files.offer(f);
+        this.chat.addFileEntry(this.peerId, out.id, true);
+      } catch (err) {
+        if (!(err instanceof UnreadableFile)) throw err;
+        this.toast(`Can't read ${f.name}. To send a folder, compress it first.`, "error");
+      }
     }
   }
 
@@ -453,9 +494,13 @@ export class RoomSession {
   async acceptFile(id: string): Promise<void> {
     const inc = this.files.incoming.get(id)?.pub;
     if (!inc) return;
-    const sink = await pickSink(inc);
-    if (!sink) return;
-    this.files.accept(id, sink);
+    try {
+      const sink = await pickSink(inc);
+      if (sink) this.files.accept(id, sink);
+    } catch (err) {
+      console.warn("no room for the file", err);
+      this.toast(NO_SPACE, "error");
+    }
   }
 
   setFilesVisible(visible: boolean): void {
@@ -561,11 +606,17 @@ export class RoomSession {
   /** Records the call on this device: everyone is told through our presence. */
   async startRecording(): Promise<void> {
     if (this.recording.value !== "idle") return;
-    // The previous recording's sheet is closed by now: its files can go.
-    this.recorder?.dispose();
+    // Recordings already saved can go. One that was not is kept: its sheet may have been closed by mistake.
+    for (const [old, files] of this.finished) {
+      if (!files.saved) continue;
+      old.dispose();
+      this.finished.delete(old);
+    }
     const recorder = new Recorder({
       sources: () => this.recorderSources(),
       sink: (meta) => pickSink(meta, { preferPicker: false }),
+      onWriteError: () =>
+        this.toast("The recording can't be written any more: this device may be full.", "error"),
     });
     this.recorder = recorder;
     this.recording.value = "recording";
@@ -593,9 +644,33 @@ export class RoomSession {
       this.publishRecording();
     }
     const urls = await recorder.stop();
+    let files = this.finished.get(recorder);
+    if (!files) {
+      files = { ...urls, started: recorder.started, saved: !urls.video && !urls.audio };
+      this.finished.set(recorder, files);
+    }
     this.recording.value = "idle";
     this.changed();
-    return { ...urls, started: recorder.started };
+    return files;
+  }
+
+  /** A finished recording none of whose files was saved yet. */
+  unsavedRecording(): RecordingFiles | null {
+    for (const f of this.finished.values()) if (!f.saved) return f;
+    return null;
+  }
+
+  markRecordingSaved(files: RecordingFiles): void {
+    files.saved = true;
+    this.changed();
+  }
+
+  /** What leaving now would cut short or throw away. */
+  unfinished(): Unfinished & { recording: boolean } {
+    return {
+      ...this.files.unfinished(),
+      recording: this.recording.value !== "idle" || this.unsavedRecording() !== null,
+    };
   }
 
   private presence(state: MediaState): MediaState {
@@ -659,12 +734,15 @@ export class RoomSession {
     if (this.left) return;
     this.left = true;
     clearTimeout(this.aloneTimer);
+    clearTimeout(this.reannounceTimer);
     if (this.recorder) {
       await this.recorder.stop();
       this.recorder.dispose();
       this.recorder = null;
       this.recording.value = "idle";
     }
+    for (const old of this.finished.keys()) old.dispose();
+    this.finished.clear();
     this.media.dispose();
     this.files.dispose();
     this.chat.dispose();

@@ -4,6 +4,7 @@ import type { RoomMode } from "../../crypto/room";
 import { type DeviceInfo, listDevices, openDevices } from "../../features/devices";
 import { DeviceSelect, LevelMeter, useAudioLevel } from "../components/DeviceSettings";
 import { Icon } from "../components/Icons";
+import { Passphrase } from "../components/Passphrase";
 import { saveSettings, settings } from "../settings";
 import { checkSupport } from "../support";
 
@@ -199,18 +200,15 @@ export function Lobby(props: {
             </div>
           )}
           {audio && stream && <LevelMeter level={level} label="Microphone input level" />}
-          <label class="field">
+          <div class="field">
             <span class="label">Room passphrase (if any)</span>
-            <input
-              class="input"
-              type="password"
-              value={passphrase}
-              // Never autofill a password saved for this origin: it would silently change the room.
-              autoComplete="new-password"
+            <Passphrase
+              label="Room passphrase (if any)"
               placeholder="Leave empty if there is none"
-              onInput={(e) => setPassphrase(e.currentTarget.value)}
+              value={passphrase}
+              onInput={setPassphrase}
             />
-          </label>
+          </div>
           {(unsupported || mediaError || props.error) && (
             <p class="error" role="alert" data-testid="lobby-error">
               {unsupported ?? props.error ?? mediaError}

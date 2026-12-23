@@ -36,8 +36,9 @@ export function roomLink(base: string, key: Uint8Array, mode: RoomMode = "call")
   return `${base.split("#")[0]}#${roomFragment(key, mode)}`;
 }
 
+/** The part after "#", which some apps write as "%23" (and "/" as "%2F") when they pass a link on. */
 function fragmentOf(input: string): string {
-  const s = input.trim();
+  const s = input.trim().replace(/%23/g, "#").replace(/%2F/gi, "/");
   return s.includes("#") ? s.slice(s.lastIndexOf("#") + 1) : s;
 }
 

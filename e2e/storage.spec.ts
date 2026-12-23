@@ -69,3 +69,29 @@ test("meetings kept in clear by an earlier version are sealed on the next visit"
   expect(a.errors).toEqual([]);
   await a.ctx.close();
 });
+
+test("a change made in one tab is not undone by another one", async ({ browser }) => {
+  const a = await member(browser, { persist: true });
+  const one = a.page;
+  await one.goto(`${BASE}/?nosw`);
+  const two = await a.ctx.newPage();
+  await two.goto(`${BASE}/?nosw`);
+
+  await one.getByRole("button", { name: "Settings" }).click();
+  await one.getByTestId("settings-sheet").getByLabel("Your name").fill("Ana");
+  await one.getByTestId("settings-save").click();
+  await expect(one.getByTestId("settings-sheet")).not.toBeVisible();
+
+  // The other tab, open since before, saves something else.
+  await two.getByRole("button", { name: "Settings" }).click();
+  const sheet = two.getByTestId("settings-sheet");
+  await expect(sheet.getByLabel("Your name")).toHaveValue("Ana");
+  await sheet.getByTestId("toggle-torrent").click();
+  await two.getByTestId("settings-save").click();
+  await expect(sheet).not.toBeVisible();
+  const stored = await one.evaluate(() =>
+    JSON.parse(localStorage.getItem("veil.settings.v1") ?? "{}"),
+  );
+  expect(stored).toMatchObject({ nick: "Ana", torrent: { enabled: true } });
+  await a.ctx.close();
+});

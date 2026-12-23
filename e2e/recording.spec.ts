@@ -87,6 +87,7 @@ test("a new recording releases the previous one's files, and the new files still
   const first = await a.page.getByTestId("recording-video").getAttribute("href");
   expect(first).toMatch(/^blob:/);
   expect(await revoked()).not.toContain(first);
+  await download(a.page, "recording-video");
   await a.page.keyboard.press("Escape");
   await expect(a.page.getByTestId("recording-sheet")).toBeHidden();
 
@@ -101,6 +102,41 @@ test("a new recording releases the previous one's files, and the new files still
   const video = await download(a.page, "recording-video");
   expect(video.subarray(0, 4).toString("hex")).toBe("1a45dfa3");
 
+  expect(a.errors).toEqual([]);
+  await a.ctx.close();
+});
+
+test("a recording closed by mistake is still there, even after another one", async ({
+  browser,
+}) => {
+  const a = await member(browser);
+  await a.ctx.addInitScript(noSavePicker);
+  await createRoom(a, "Ada");
+  await closeSheets(a.page);
+  await a.page.getByTestId("toggle-mic").click();
+  const record = async () => {
+    await a.page.getByTestId("toggle-record").click();
+    await a.page.waitForTimeout(1500);
+    await a.page.getByTestId("toggle-record").click();
+    await expect(a.page.getByTestId("recording-sheet")).toBeVisible();
+    const url = await a.page.getByTestId("recording-video").getAttribute("href");
+    await a.page.keyboard.press("Escape");
+    await expect(a.page.getByTestId("recording-sheet")).toBeHidden();
+    return url;
+  };
+  const first = await record();
+  await expect(a.page.getByTestId("recording-unsaved")).toBeVisible();
+  await record();
+
+  await a.page.getByTestId("recording-unsaved").getByRole("button").click();
+  await expect(a.page.getByTestId("recording-video")).toHaveAttribute("href", first ?? "");
+  expect((await download(a.page, "recording-video")).length).toBeGreaterThan(0);
+  await a.page.keyboard.press("Escape");
+  // The second one is not saved either: leaving offers it instead of dropping it.
+  await a.page.getByTestId("leave").click();
+  await expect(a.page.getByTestId("recording-sheet")).toBeVisible();
+  await a.page.getByTestId("recording-leave").click();
+  await expect(a.page.getByTestId("new-room")).toBeVisible();
   expect(a.errors).toEqual([]);
   await a.ctx.close();
 });

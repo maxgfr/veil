@@ -14,7 +14,10 @@
  *    hashes in one go, and the file is never held whole). Both travel inside
  *    the authenticated pqbox channel.
  *  - Resume: if the link drops, the receiver asks again from the last chunk
- *    it wrote.
+ *    it wrote, even when the sender was out of reach long enough to leave the
+ *    roster.
+ *  - A file declined, cancelled here or failed can be taken again while its
+ *    sender still offers it.
  */
 import { sha256 as nobleSha256 } from "@noble/hashes/sha2.js";
 import { type Bytes, equalBytes, randomBytes, toB64u, toHex } from "../crypto/bytes";
@@ -75,6 +78,10 @@ export interface Incoming extends FileMeta {
   url: string | null;
   sinkKind: Sink["kind"] | null;
   error?: string;
+  /** Declined, cancelled here or failed, but still on offer: it can be taken again. */
+  again: boolean;
+  /** The user saved the finished file out of the page's temporary storage. */
+  saved: boolean;
 }
 
 export interface Outgoing extends FileMeta {
@@ -83,6 +90,15 @@ export interface Outgoing extends FileMeta {
   progress: Map<string, number>;
   done: Set<string>;
   cancelled: boolean;
+  error?: string;
+}
+
+/** What closing the room now would cut short or throw away, by file name. */
+export interface Unfinished {
+  receiving: string[];
+  sending: string[];
+  /** Received and verified, but still only in the page's temporary storage. */
+  unsaved: string[];
 }
 
 export interface FilePeer {
@@ -99,6 +115,33 @@ export interface FilesDeps {
   require(peerId: string, on: boolean): void;
   onChange(): void;
 }
+
+/** The file is a folder, or was moved, changed or deleted since it was chosen. */
+export class UnreadableFile extends Error {}
+
+const UNREADABLE = "This file can no longer be read: it was moved, changed or deleted.";
+
+const isBidiControl = (c: number) => (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
+
+/**
+ * A name to show and to save under: without control characters, nor the bidirectional ones that
+ * make "invoice[RLO]fdp.exe" read as "invoiceexe.pdf".
+ */
+export function cleanName(name: string): string {
+  let out = "";
+  for (const ch of name) {
+    const c = ch.codePointAt(0) as number;
+    if (c >= 0x20 && c !== 0x7f && !isBidiControl(c)) out += ch;
+  }
+  return out.trim() || "file";
+}
+
+function saveError(err: unknown): string {
+  if (err instanceof DOMException && err.name === "QuotaExceededError") return NO_SPACE;
+  return err instanceof Error && err.message ? err.message : "Could not save the file";
+}
+
+export const NO_SPACE = "Not enough free space on this device for this file.";
 
 export function chunkCount(size: number): number {
   return Math.ceil(size / CHUNK_SIZE);
@@ -118,6 +161,34 @@ interface IncomingInternal {
   hasher: Hasher;
   chain: Promise<void>;
   lastTick: { at: number; bytes: number };
+  /** Its sender left the roster: the offer comes back if they do. */
+  away: boolean;
+}
+
+function incomingFrom(meta: FileMeta, from: string): IncomingInternal {
+  return {
+    pub: {
+      id: meta.id,
+      name: meta.name,
+      size: meta.size,
+      mime: meta.mime,
+      from,
+      state: "offered",
+      received: 0,
+      next: 0,
+      startedAt: 0,
+      rate: 0,
+      url: null,
+      sinkKind: null,
+      again: false,
+      saved: false,
+    },
+    sink: null,
+    hasher: nobleSha256.create(),
+    chain: Promise.resolve(),
+    lastTick: { at: 0, bytes: 0 },
+    away: false,
+  };
 }
 
 interface StreamState {
@@ -143,12 +214,32 @@ export class Files {
 
   constructor(private readonly d: FilesDeps) {}
 
+  /** What closing the room now would cut short or throw away. */
+  unfinished(): Unfinished {
+    const out: Unfinished = { receiving: [], sending: [], unsaved: [] };
+    for (const { pub } of this.incoming.values()) {
+      if (["waiting", "receiving", "paused", "verifying"].includes(pub.state))
+        out.receiving.push(pub.name);
+      else if (pub.state === "done" && pub.url && !pub.saved) out.unsaved.push(pub.name);
+    }
+    for (const o of this.outgoing.values())
+      if (!o.pub.cancelled && o.streams.size > 0) out.sending.push(o.pub.name);
+    return out;
+  }
+
   // ── sending ───────────────────────────────────────────────────────────────
 
+  /** Announces a file. Rejects with UnreadableFile for a folder, or a file that cannot be opened. */
   async offer(
     file: File | Blob,
     name = file instanceof File ? file.name : "file",
   ): Promise<Outgoing> {
+    // Nobody should accept something that can never be sent.
+    try {
+      await file.slice(0, 1).arrayBuffer();
+    } catch {
+      throw new UnreadableFile(UNREADABLE);
+    }
     const meta: FileMeta = {
       id: toB64u(randomBytes(12)),
       name: name.slice(0, 255) || "file",
@@ -214,7 +305,7 @@ export class Files {
       }
       if (!alive()) return;
       await peer.drain("file");
-      const data = await readChunk(pub.file, i);
+      const data = await this.read(out, i);
       if (i === out.hashed) {
         out.hasher.update(data);
         out.hashed++;
@@ -235,13 +326,24 @@ export class Files {
     });
   }
 
+  /** One chunk of our file. If it cannot be read any more, the offer is withdrawn: nobody waits for it. */
+  private async read(out: OutgoingInternal, index: number): Promise<Bytes> {
+    try {
+      return await readChunk(out.pub.file, index);
+    } catch {
+      out.pub.error = UNREADABLE;
+      await this.cancelOutgoing(out.pub.id);
+      throw new UnreadableFile(UNREADABLE);
+    }
+  }
+
   /** Whole-file SHA-256, finishing the incremental hash if a resume skipped ahead. */
   private async digest(out: OutgoingInternal): Promise<string> {
     if (out.digest) return out.digest;
     const total = chunkCount(out.pub.size);
     while (out.hashed < total) {
       const index = out.hashed;
-      const data = await readChunk(out.pub.file, index);
+      const data = await this.read(out, index);
       // Another recipient may have hashed this chunk while our read was pending.
       if (out.hashed === index) {
         out.hasher.update(data);
@@ -296,28 +398,13 @@ export class Files {
 
   onApp(author: string, msg: AppMessage): void {
     if (msg.type === "file-offer") {
-      if (this.incoming.has(msg.id)) return;
-      const pub: Incoming = {
-        id: msg.id,
-        name: msg.name,
-        size: msg.size,
-        mime: msg.mime,
-        from: author,
-        state: "offered",
-        received: 0,
-        next: 0,
-        startedAt: 0,
-        rate: 0,
-        url: null,
-        sinkKind: null,
-      };
-      this.incoming.set(msg.id, {
-        pub,
-        sink: null,
-        hasher: nobleSha256.create(),
-        chain: Promise.resolve(),
-        lastTick: { at: 0, bytes: 0 },
-      });
+      const known = this.incoming.get(msg.id);
+      if (known) {
+        if (known.pub.from === author) this.comeBack(known);
+        return;
+      }
+      const { id, size, mime } = msg;
+      this.incoming.set(id, incomingFrom({ id, name: cleanName(msg.name), size, mime }, author));
       this.d.onChange();
     } else if (msg.type === "file-cancel") {
       const inc = this.incoming.get(msg.id);
@@ -326,17 +413,25 @@ export class Files {
         inc.pub.from === author &&
         !["done", "failed", "declined"].includes(inc.pub.state)
       ) {
-        void this.fail(inc, "cancelled", "Cancelled by sender");
+        void this.fail(inc, "cancelled", "Cancelled by sender", false);
+      } else if (inc && inc.pub.from === author) {
+        inc.pub.again = false;
+        this.d.onChange();
       }
     }
   }
 
   /** Accept an offered file. `sink` should be created in the click handler (user gesture). */
   accept(id: string, sink: Sink): void {
-    const inc = this.incoming.get(id);
-    if (inc?.pub.state !== "offered") {
+    let inc = this.incoming.get(id);
+    if (!inc || (inc.pub.state !== "offered" && !inc.pub.again)) {
       void sink.abort();
       return;
+    }
+    if (inc.pub.state !== "offered") {
+      // Taken again: from the start, with nothing left of the first attempt.
+      inc = incomingFrom(inc.pub, inc.pub.from);
+      this.incoming.set(id, inc);
     }
     inc.sink = sink;
     inc.pub.sinkKind = sink.kind;
@@ -351,6 +446,7 @@ export class Files {
     const inc = this.incoming.get(id);
     if (inc?.pub.state !== "offered") return;
     inc.pub.state = "declined";
+    inc.pub.again = true;
     this.d.onChange();
   }
 
@@ -358,13 +454,22 @@ export class Files {
     const inc = this.incoming.get(id);
     if (!inc) return;
     void this.d.peer(inc.pub.from)?.send("file", { json: { t: "cancel", id } satisfies FileCtrl });
-    await this.fail(inc, "cancelled", "Cancelled");
+    await this.fail(inc, "cancelled", "Cancelled", !inc.away);
+  }
+
+  /** The finished file was saved: it no longer depends on this page. */
+  markSaved(id: string): void {
+    const inc = this.incoming.get(id);
+    if (!inc || inc.pub.saved) return;
+    inc.pub.saved = true;
+    this.d.onChange();
   }
 
   private request(inc: IncomingInternal): void {
     const peer = this.d.peer(inc.pub.from);
     if (!peer?.ready) return;
     inc.pub.state = inc.pub.next > 0 ? "receiving" : "waiting";
+    delete inc.pub.error;
     void peer.send("file", {
       json: { t: "req", id: inc.pub.id, from: inc.pub.next } satisfies FileCtrl,
     });
@@ -407,15 +512,50 @@ export class Files {
     if (changed) this.d.onChange();
   }
 
-  onMemberLeft(peerId: string): void {
+  /**
+   * `said`: they left the room. Otherwise they only went silent (a tunnel, a suspended laptop) and
+   * may well come back: what was received so far is kept.
+   */
+  onMemberLeft(peerId: string, said = true): void {
     for (const inc of this.incoming.values()) {
       if (inc.pub.from !== peerId) continue;
-      if (inc.pub.state === "offered") {
+      const active = ["waiting", "receiving", "paused"].includes(inc.pub.state);
+      if (inc.pub.state === "offered" || inc.pub.again) {
+        inc.away = true;
+        inc.pub.again = false;
+        if (inc.pub.state !== "offered") continue;
         inc.pub.state = "cancelled";
         inc.pub.error = "Sender left";
-      } else if (["waiting", "receiving", "paused"].includes(inc.pub.state)) {
-        void this.fail(inc, "failed", "Sender left before the transfer finished");
+      } else if (active && said) {
+        void this.fail(inc, "failed", "Sender left before the transfer finished", false);
+      } else if (active) {
+        inc.away = true;
+        inc.pub.state = "paused";
+        inc.pub.rate = 0;
+        inc.pub.error = "Sender out of reach: resumes if they come back";
       }
+    }
+    this.d.onChange();
+  }
+
+  /** Someone who had gone silent is back in the room. */
+  onMemberJoined(peerId: string): void {
+    for (const inc of this.incoming.values()) if (inc.pub.from === peerId) this.comeBack(inc);
+  }
+
+  private comeBack(inc: IncomingInternal): void {
+    if (!inc.away) return;
+    inc.away = false;
+    if (inc.pub.state === "paused") {
+      delete inc.pub.error;
+      // The room forgot that we need a direct link to them when they went away.
+      this.d.require(inc.pub.from, true);
+      this.request(inc);
+    } else if (inc.pub.error === "Sender left") {
+      delete inc.pub.error;
+      inc.pub.state = "offered";
+    } else {
+      inc.pub.again = true;
     }
     this.d.onChange();
   }
@@ -429,9 +569,7 @@ export class Files {
       if (!inc || inc.pub.from !== peer.remoteId) return;
       inc.chain = inc.chain
         .then(() => this.onChunk(peer, inc, chunk.index, chunk.hash, chunk.data))
-        .catch((err) =>
-          this.fail(inc, "failed", err instanceof Error ? err.message : "Write failed"),
-        );
+        .catch((err) => this.fail(inc, "failed", saveError(err)));
       return;
     }
     const msg = decodeFileCtrl(frame.json);
@@ -441,16 +579,15 @@ export class Files {
       if (inc && inc.pub.from === peer.remoteId) {
         inc.chain = inc.chain
           .then(() => this.onEnd(peer, inc, msg))
-          .catch((err) =>
-            this.fail(inc, "failed", err instanceof Error ? err.message : "Write failed"),
-          );
+          .catch((err) => this.fail(inc, "failed", saveError(err)));
       }
       return;
     }
     if (msg.t === "cancel") {
       const inc = this.incoming.get(msg.id);
       if (inc && inc.pub.from === peer.remoteId) {
-        void this.fail(inc, "cancelled", "Cancelled by sender");
+        if (!["done", "failed", "declined"].includes(inc.pub.state))
+          void this.fail(inc, "cancelled", "Cancelled by sender", false);
         return;
       }
     }
@@ -515,11 +652,7 @@ export class Files {
     try {
       p.url = await inc.sink.close();
     } catch (err) {
-      await this.fail(
-        inc,
-        "failed",
-        err instanceof Error ? err.message : "Could not save the file",
-      );
+      await this.fail(inc, "failed", saveError(err));
       return;
     }
     inc.sink = null;
@@ -535,10 +668,13 @@ export class Files {
     inc: IncomingInternal,
     state: "failed" | "cancelled",
     error: string,
+    /** The sender still offers it: it can be taken again. */
+    again = true,
   ): Promise<void> {
     const wasActive = inc.sink !== null;
     inc.pub.state = state;
     inc.pub.error = error;
+    inc.pub.again = again;
     const sink = inc.sink;
     inc.sink = null;
     if (wasActive) {
@@ -602,13 +738,53 @@ interface FsFileHandle {
 type SavePicker = (opts: { suggestedName: string }) => Promise<FsFileHandle>;
 
 const OPFS_PREFIX = "veil-";
+/** This tab, in the names of its temporary files and of the lock it holds while it is open. */
+const TAB = toHex(randomBytes(8));
+const TAB_LOCK = "veil-files-";
+let holding: Promise<void> | null = null;
 
-async function opfsSink(name: string): Promise<Sink | null> {
+/** Holds this tab's lock until the tab closes: its temporary files are in use meanwhile. */
+function holdFiles(): Promise<void> {
+  holding ??= new Promise<void>((resolve) => {
+    const locks = navigator.locks as LockManager | undefined;
+    if (!locks) return resolve();
+    locks
+      .request(`${TAB_LOCK}${TAB}`, () => {
+        resolve();
+        return new Promise<never>(() => {});
+      })
+      .catch(() => resolve());
+  });
+  return holding;
+}
+
+/** The tabs still open that may hold received files or recordings not saved yet. */
+async function openTabs(): Promise<Set<string>> {
+  const state = await (navigator.locks as LockManager | undefined)?.query().catch(() => null);
+  const out = new Set<string>();
+  for (const { name } of state?.held ?? [])
+    if (name?.startsWith(TAB_LOCK)) out.add(name.slice(TAB_LOCK.length));
+  return out;
+}
+
+/** Whether a temporary file belongs to nobody any more: not ours to keep, nor another open tab's. */
+export function isLeftover(entry: string, open: ReadonlySet<string>, tab = TAB): boolean {
+  if (!entry.startsWith(OPFS_PREFIX)) return false;
+  const owner = /^veil-([0-9a-f]{16})-/.exec(entry)?.[1];
+  return owner === undefined || owner === tab || !open.has(owner);
+}
+
+async function opfsSink(name: string, size: number): Promise<Sink | null> {
   const storage = navigator.storage as StorageManager | undefined;
   if (!storage?.getDirectory) return null;
+  const room = await storage.estimate?.().catch(() => null);
+  // Said before the transfer rather than gigabytes later.
+  if (room?.quota !== undefined && room.usage !== undefined && room.quota - room.usage < size)
+    throw new DOMException(NO_SPACE, "QuotaExceededError");
   try {
+    await holdFiles();
     const dir = await storage.getDirectory();
-    const entry = `${OPFS_PREFIX}${toB64u(randomBytes(9))}`;
+    const entry = `${OPFS_PREFIX}${TAB}-${toB64u(randomBytes(9))}`;
     const handle = (await dir.getFileHandle(entry, { create: true })) as unknown as FsFileHandle;
     if (typeof handle.createWritable !== "function") {
       await dir.removeEntry(entry);
@@ -633,14 +809,18 @@ async function opfsSink(name: string): Promise<Sink | null> {
   }
 }
 
-/** Removes temporary files left in the origin's private storage by a previous session. */
+/**
+ * Removes temporary files left in the origin's private storage by a previous session. The files of
+ * another tab still open stay: they may be received and not saved yet.
+ */
 export async function clearTemporaryFiles(): Promise<void> {
   try {
     const dir = await navigator.storage?.getDirectory?.();
     if (!dir) return;
+    const open = await openTabs();
     const names: string[] = [];
     for await (const key of (dir as unknown as { keys(): AsyncIterable<string> }).keys()) {
-      if (key.startsWith(OPFS_PREFIX)) names.push(key);
+      if (isLeftover(key, open)) names.push(key);
     }
     await Promise.all(names.map((n) => dir.removeEntry(n).catch(() => {})));
   } catch {
@@ -650,7 +830,8 @@ export async function clearTemporaryFiles(): Promise<void> {
 
 /**
  * Where to write an incoming file. Call from the Accept click handler: the
- * save picker requires a user gesture. Returns null if the user cancelled.
+ * save picker requires a user gesture. Returns null if the user cancelled;
+ * throws a QuotaExceededError when the device has no room for the file.
  */
 export async function pickSink(
   meta: FileMeta,
@@ -675,5 +856,5 @@ export async function pickSink(
       // Picker unavailable in this context: fall through to private storage.
     }
   }
-  return (await opfsSink(meta.name)) ?? memorySink(meta.mime);
+  return (await opfsSink(meta.name, meta.size)) ?? memorySink(meta.mime);
 }

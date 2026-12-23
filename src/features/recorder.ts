@@ -114,6 +114,8 @@ export interface RecorderDeps {
   sources(): RecorderSource[];
   /** Same shape as `(meta) => pickSink(meta, { preferPicker: false })`. */
   sink(meta: FileMeta): Promise<Sink | null>;
+  /** The recording could not be written (disk full): said at once, not at the end of the meeting. */
+  onWriteError?(): void;
   now?: () => number;
 }
 
@@ -123,13 +125,14 @@ export interface RecordingUrls {
 }
 
 /** One MediaRecorder writing into one sink, chunk after chunk. */
-class Track {
+export class Track {
   private chain: Promise<void> = Promise.resolve();
   private failed: unknown = null;
 
   constructor(
     readonly rec: MediaRecorder,
     readonly sink: Sink,
+    onWriteError: () => void = () => {},
   ) {
     rec.ondataavailable = (e) => {
       if (e.data.size === 0) return;
@@ -139,6 +142,7 @@ class Track {
       });
       this.chain = this.chain.catch((err) => {
         this.failed = err;
+        onWriteError();
       });
     };
   }
@@ -175,6 +179,7 @@ export class Recorder {
   private captured: MediaStream | null = null;
   private urls: string[] = [];
   private stopping: Promise<RecordingUrls> | null = null;
+  private warned = false;
 
   constructor(private readonly deps: RecorderDeps) {
     this.now = deps.now ?? Date.now;
@@ -224,7 +229,11 @@ export class Recorder {
     });
     if (!sink) return null;
     const rec = new MediaRecorder(stream, { mimeType: mime });
-    const track = new Track(rec, sink);
+    const track = new Track(rec, sink, () => {
+      if (this.warned) return;
+      this.warned = true;
+      this.deps.onWriteError?.();
+    });
     rec.start(TIMESLICE);
     return track;
   }

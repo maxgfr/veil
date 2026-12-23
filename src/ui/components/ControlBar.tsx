@@ -71,6 +71,12 @@ function MenuItem(props: {
 function LayoutMenu(): JSX.Element {
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  /** Closes from the keyboard or a choice: the focus goes back to the button, not to the page. */
+  const close = () => {
+    setOpen(false);
+    button.current?.focus();
+  };
   useEffect(() => {
     if (!open) return;
     const away = (e: PointerEvent) => {
@@ -79,7 +85,7 @@ function LayoutMenu(): JSX.Element {
     const key = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
       e.preventDefault();
-      setOpen(false);
+      close();
     };
     addEventListener("pointerdown", away);
     addEventListener("keydown", key);
@@ -92,6 +98,7 @@ function LayoutMenu(): JSX.Element {
   return (
     <div class="layout-menu" ref={root}>
       <button
+        ref={button}
         type="button"
         class="control"
         aria-label="Layout"
@@ -113,7 +120,7 @@ function LayoutMenu(): JSX.Element {
               checked={layout === l.value}
               onPick={() => {
                 saveSettings({ ...settings.value, layout: l.value });
-                setOpen(false);
+                close();
               }}
               testid={`layout-${l.value}`}
             />
@@ -128,7 +135,7 @@ function LayoutMenu(): JSX.Element {
                 checked={videoFit === f}
                 onPick={() => {
                   saveSettings({ ...settings.value, videoFit: f });
-                  setOpen(false);
+                  close();
                 }}
                 testid={`fit-${f}`}
               />

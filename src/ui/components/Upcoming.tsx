@@ -3,7 +3,15 @@ import type { JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { parseRoomMode } from "../../crypto/room";
 import { DEFAULT_TITLE, downloadIcs } from "../ics";
-import { type Meeting, meetingStatus, meetings, removeMeeting } from "../meetings";
+import {
+  addMeeting,
+  MAX_MEETINGS,
+  type Meeting,
+  meetingStatus,
+  meetings,
+  meetingsSaved,
+  removeMeeting,
+} from "../meetings";
 import { CopyButton } from "./CopyButton";
 import { Icon } from "./Icons";
 
@@ -32,6 +40,21 @@ export function Upcoming(props: { onJoin: (link: string) => void }): JSX.Element
   const list = meetings.value;
   const [now, setNow] = useState(Date.now);
   const any = list.length > 0;
+  // The only copy of the room's key may be in the meeting just removed: it can come back.
+  const [removed, setRemoved] = useState<{ meeting: Meeting; note: string } | null>(null);
+  const titleOf = (m: Meeting) => `"${m.title || DEFAULT_TITLE}"`;
+  const remove = async (m: Meeting) => {
+    await removeMeeting(m.id);
+    const note = meetingsSaved.value
+      ? `Removed ${titleOf(m)}`
+      : `${titleOf(m)} is hidden, but this browser couldn't remove it for good.`;
+    setRemoved({ meeting: m, note });
+  };
+  const undo = async (m: Meeting) => {
+    const back = await addMeeting(m);
+    const note = `${MAX_MEETINGS} meetings already: remove one to bring back ${titleOf(m)}.`;
+    setRemoved(back ? null : { meeting: m, note });
+  };
   // "Starts in N min" and "Now" follow the clock.
   useEffect(() => {
     if (!any) return;
@@ -39,18 +62,40 @@ export function Upcoming(props: { onJoin: (link: string) => void }): JSX.Element
     const t = setInterval(() => setNow(Date.now()), 20_000);
     return () => clearInterval(t);
   }, [any]);
-  if (!any) return null;
   return (
-    <section class="card upcoming" aria-labelledby="upcoming-title" data-testid="upcoming">
-      <h2 id="upcoming-title" class="upcoming-title">
-        Upcoming
-      </h2>
-      <ul class="meetings">
-        {list.map((m) => (
-          <MeetingRow key={m.id} meeting={m} now={now} onJoin={props.onJoin} />
-        ))}
-      </ul>
-    </section>
+    <>
+      {any && (
+        <section class="card upcoming" aria-labelledby="upcoming-title" data-testid="upcoming">
+          <h2 id="upcoming-title" class="upcoming-title">
+            Upcoming
+          </h2>
+          <ul class="meetings">
+            {list.map((m) => (
+              <MeetingRow
+                key={m.id}
+                meeting={m}
+                now={now}
+                onJoin={props.onJoin}
+                onRemove={() => void remove(m)}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
+      {removed && (
+        <div class="card meeting-removed" role="status" data-testid="meeting-removed">
+          <span>{removed.note}</span>
+          <button
+            type="button"
+            class="btn btn-secondary btn-sm"
+            data-testid="meeting-undo"
+            onClick={() => void undo(removed.meeting)}
+          >
+            Undo
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -58,6 +103,7 @@ function MeetingRow(props: {
   meeting: Meeting;
   now: number;
   onJoin: (link: string) => void;
+  onRemove: () => void;
 }): JSX.Element {
   const m = props.meeting;
   const status = meetingStatus(m, props.now);
@@ -65,7 +111,7 @@ function MeetingRow(props: {
   return (
     <li class="meeting" data-testid="meeting">
       <div class="meeting-main">
-        <span class="meeting-title" id={titleId} data-testid="meeting-title">
+        <span class="meeting-title" id={titleId} data-testid="meeting-title" dir="auto">
           {m.title || DEFAULT_TITLE}
         </span>
         <span class="muted small tabular" data-testid="meeting-when">
@@ -115,7 +161,7 @@ function MeetingRow(props: {
           aria-label="Remove"
           aria-describedby={titleId}
           data-testid="meeting-remove"
-          onClick={() => removeMeeting(m.id)}
+          onClick={props.onRemove}
         >
           <Icon name="x" size={18} />
         </button>

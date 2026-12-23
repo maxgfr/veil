@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { AppMessage } from "../mesh/protocol";
-import { Chat } from "./chat";
+import { MAX_CHAT_LENGTH } from "../mesh/protocol";
+import { Chat, splitText } from "./chat";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -77,6 +78,82 @@ describe("chat", () => {
     expect(b.typingNow()).toEqual(["aaaaaaaaaaaaaaaaaaaa"]);
     t += 6000;
     expect(b.typingNow()).toEqual([]);
+  });
+
+  test("a text over the protocol limit is sent whole, in several messages", async () => {
+    const { a, b } = pair();
+    const line = `${"word ".repeat(30)}\n`;
+    const text = `${line.repeat(150)}end`;
+    expect(text.length).toBeGreaterThan(2 * MAX_CHAT_LENGTH);
+    await a.sendText(text);
+    expect(b.messages.length).toBeGreaterThan(2);
+    expect(b.messages.every((m) => m.text.length <= MAX_CHAT_LENGTH)).toBe(true);
+    expect(b.messages.map((m) => m.text).join("")).toBe(text);
+  });
+
+  test("a text is never cut inside an emoji", () => {
+    const parts = splitText(`a${"😀".repeat(20)}`, 8);
+    expect(parts.join("")).toBe(`a${"😀".repeat(20)}`);
+    // Throws on half an emoji.
+    for (const p of parts) expect(() => encodeURIComponent(p)).not.toThrow();
+  });
+
+  test("what was written alone in the room reaches whoever comes first", async () => {
+    const got: string[] = [];
+    const here: string[] = [];
+    const a = new Chat({
+      peerId: "aaaaaaaaaaaaaaaaaaaa",
+      send: async (m) => {
+        if (here.length && m.type === "chat") got.push(m.text);
+      },
+      onChange() {},
+      audience: () => here,
+    });
+    const m = await a.sendText("I am here, come in");
+    here.push("bbbbbbbbbbbbbbbbbbbb");
+    await a.resendTo("bbbbbbbbbbbbbbbbbbbb");
+    expect(got).toEqual(["I am here, come in"]);
+    a.onApp("bbbbbbbbbbbbbbbbbbbb", { type: "receipt", ids: [m?.id ?? ""] });
+    // Someone who comes later is not told what was said before.
+    await a.resendTo("cccccccccccccccccccc");
+    expect(got.length).toBe(1);
+  });
+
+  test("a message lost while the link was down is sent again to those it was for", async () => {
+    const here = ["bbbbbbbbbbbbbbbbbbbb"];
+    const sent: AppMessage[] = [];
+    const a = new Chat({
+      peerId: "aaaaaaaaaaaaaaaaaaaa",
+      send: async (m) => void sent.push(m),
+      onChange() {},
+      audience: () => here,
+    });
+    await a.sendText("lost");
+    await a.resendTo("cccccccccccccccccccc");
+    expect(sent.length).toBe(1);
+    for (let i = 0; i < 10; i++) await a.resendTo("bbbbbbbbbbbbbbbbbbbb");
+    expect(sent[1]).toEqual(sent[0] as AppMessage);
+    // Not for ever: an old client drops the copy without confirming it.
+    expect(sent.length).toBeLessThan(8);
+  });
+
+  test("a copy is confirmed again: the first receipt was lost", async () => {
+    const sent: AppMessage[] = [];
+    const b = new Chat({
+      peerId: "bbbbbbbbbbbbbbbbbbbb",
+      send: async (m) => void sent.push(m),
+      onChange() {},
+    });
+    const msg = { type: "chat", id: "id-00000001", text: "hi", ts: Date.now() } as const;
+    b.onApp("aaaaaaaaaaaaaaaaaaaa", msg);
+    await wait(900);
+    b.onApp("aaaaaaaaaaaaaaaaaaaa", msg);
+    await wait(900);
+    expect(b.messages.length).toBe(1);
+    expect(sent).toEqual([
+      { type: "receipt", ids: [msg.id] },
+      { type: "receipt", ids: [msg.id] },
+    ]);
   });
 
   test("late messages are inserted in chronological order", () => {

@@ -8,7 +8,7 @@
   --surface-3: oklch(0.925 0.008 85);
   --text: oklch(0.22 0.012 255);
   --muted: oklch(0.5 0.012 255);
-  --faint: oklch(0.66 0.01 255);
+  --faint: oklch(0.53 0.01 255);
   --line: oklch(0.22 0.012 255 / 0.1);
   --line-strong: oklch(0.22 0.012 255 / 0.18);
 
@@ -66,7 +66,7 @@
     --surface-3: oklch(0.275 0.012 255);
     --text: oklch(0.95 0.005 255);
     --muted: oklch(0.72 0.01 255);
-    --faint: oklch(0.58 0.01 255);
+    --faint: oklch(0.64 0.01 255);
     --line: oklch(1 0 0 / 0.08);
     --line-strong: oklch(1 0 0 / 0.15);
 

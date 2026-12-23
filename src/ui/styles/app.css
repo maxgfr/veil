@@ -368,6 +368,23 @@ select.input:disabled:hover {
   word-break: break-all;
 }
 
+/* Under 16px, iOS zooms the page into the field that takes the focus. */
+.code-box:not(:read-only) {
+  font-size: 16px;
+}
+
+/* What the older way of copying selects: in the page, but never seen. */
+.copy-source {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+}
+
 .error {
   color: var(--danger);
   font-size: 14px;
@@ -1698,7 +1715,12 @@ select.input:disabled:hover {
   background: var(--surface);
   box-shadow: var(--shadow-lg);
   font-size: 14px;
-  white-space: nowrap;
+  width: max-content;
+  max-width: calc(100% - 24px);
+}
+
+.update > span {
+  min-width: 0;
 }
 
 .update.offline {
@@ -2113,6 +2135,28 @@ select.input:disabled:hover {
   margin-left: auto;
 }
 
+.meeting-removed {
+  width: min(440px, 100% - 32px);
+  margin-top: 12px;
+  padding: 10px 10px 10px 16px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 14px;
+}
+
+.meeting-removed span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.leave-files {
+  margin: 0;
+  padding-left: 20px;
+  overflow-wrap: anywhere;
+}
+
 /* ── stage: spotlight, strip, tile actions ────────────────────────────── */
 .stage-view {
   flex: 1;
@@ -2293,7 +2337,8 @@ select.input:disabled:hover {
 /* Touch has no hover: the controls stay in view. */
 @media (hover: none) {
   .tile-actions,
-  .spotlight-bar {
+  .spotlight-bar,
+  .translate-msg.on-hover {
     opacity: 1;
   }
 }

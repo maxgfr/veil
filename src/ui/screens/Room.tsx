@@ -7,6 +7,7 @@ import { ControlBar, type SidePanel } from "../components/ControlBar";
 import { FilesPanel } from "../components/FilesPanel";
 import { hueOf, initials } from "../components/format";
 import { Icon } from "../components/Icons";
+import { LeaveSheet } from "../components/LeaveSheet";
 import { RecordingSheet } from "../components/RecordingSheet";
 import { SettingsSheet } from "../components/SettingsSheet";
 import { ShareSheet } from "../components/ShareSheet";
@@ -15,7 +16,9 @@ import { Stage } from "../components/Spotlight";
 import { Toasts } from "../components/Toast";
 import { VerifySheet } from "../components/VerifySheet";
 import { browserOnline, connectionSummary, LINK_LABEL } from "../connection";
+import { dropped } from "../drop";
 import type { MemberView, RecordingFiles, RoomSession } from "../session";
+import { keepAwake } from "../wake";
 
 /** "Ada", "Ada and Bob", "Ada, Bob and Cy". */
 function joinNames(names: string[]): string {
@@ -50,6 +53,8 @@ export function Room(props: {
   const [recordingFiles, setRecordingFiles] = useState<RecordingFiles | null>(null);
   // Where to go once the recording's files were offered (home, or another room).
   const [leaveAfterRecording, setLeaveAfterRecording] = useState<(() => void) | null>(null);
+  // Where to go if the user leaves files behind.
+  const [confirmLeave, setConfirmLeave] = useState<(() => void) | null>(null);
   // The tile in large, `${peerId}:camera` or `${peerId}:screen`: yours alone, never sent.
   const [pinned, setPinned] = useState<string | null>(null);
 
@@ -69,6 +74,9 @@ export function Room(props: {
   const e2eeMedia = inCall && s.mediaE2ee();
   const recorders = members.filter((m) => m.media.recording).map((m) => m.nick);
   const hint = s.connectivityHint;
+  const unfinished = s.unfinished();
+  const unsavedRecording = recordingFiles ? null : s.unsavedRecording();
+  const transferring = unfinished.receiving.length + unfinished.sending.length > 0;
 
   const toggleRecording = async () => {
     if (s.recording.value === "idle") {
@@ -80,24 +88,52 @@ export function Room(props: {
 
   const showRecording = (done: RecordingFiles) => setRecordingFiles(done);
 
-  // Leaving while recording stops it first and offers the files before going.
+  /** Goes, unless files would be lost: then asks first. */
+  const leaveFiles = (then: () => void) => {
+    const u = s.files.unfinished();
+    if (u.receiving.length + u.sending.length + u.unsaved.length > 0) setConfirmLeave(() => then);
+    else then();
+  };
+
+  // Leaving while recording stops it first; files not saved are offered before going.
   const leave = async (then: () => void = props.onLeave) => {
-    if (s.recording.value !== "idle") {
-      const done = await s.stopRecording();
-      if (done) {
-        showRecording(done);
-        setLeaveAfterRecording(() => then);
-        return;
-      }
+    const done = s.recording.value !== "idle" ? await s.stopRecording() : s.unsavedRecording();
+    if (done) {
+      showRecording(done);
+      setLeaveAfterRecording(() => () => {
+        setRecordingFiles(null);
+        setLeaveAfterRecording(null);
+        leaveFiles(then);
+      });
+      return;
     }
-    then();
+    leaveFiles(then);
   };
 
   useEffect(() => {
     const leave = () => void s.leave();
+    // Closing the tab, a reload, the Back button of the browser: the browser asks for us.
+    const ask = (e: BeforeUnloadEvent) => {
+      const u = s.unfinished();
+      if (u.recording || u.receiving.length + u.sending.length + u.unsaved.length > 0)
+        e.preventDefault();
+    };
+    // Brought back by the back/forward cache after we left: open the link again.
+    const back = (e: PageTransitionEvent) => {
+      if (e.persisted) location.reload();
+    };
+    addEventListener("beforeunload", ask);
     addEventListener("pagehide", leave);
-    return () => removeEventListener("pagehide", leave);
+    addEventListener("pageshow", back);
+    return () => {
+      removeEventListener("beforeunload", ask);
+      removeEventListener("pagehide", leave);
+      removeEventListener("pageshow", back);
+    };
   }, [s]);
+
+  // A phone that turns its screen off cuts the call, or the transfer.
+  useEffect(() => (inCall || transferring ? keepAwake() : undefined), [inCall, transferring]);
 
   // Drop files anywhere in the room to share them.
   useEffect(() => {
@@ -114,9 +150,13 @@ export function Room(props: {
       if (!hasFiles(e)) return;
       e.preventDefault();
       setDragging(false);
-      const files = e.dataTransfer?.files;
-      if (files?.length) {
-        void s.offerFiles([...files]);
+      const { files, folders } = e.dataTransfer
+        ? dropped(e.dataTransfer)
+        : { files: [], folders: [] };
+      if (folders.length)
+        s.toast(`Folders can't be sent: compress ${folders.join(", ")} first.`, "warn");
+      if (files.length) {
+        void s.offerFiles(files);
         if (props.mode === "call") setSide("files");
       }
     };
@@ -273,6 +313,18 @@ export function Room(props: {
           <Icon name="wifi" size={18} />
           <span>You're offline. The room reconnects when the network comes back.</span>
         </div>
+      ) : unsavedRecording ? (
+        <div class="banner banner-warn" role="status" data-testid="recording-unsaved">
+          <Icon name="record" size={18} />
+          <span>A recording is not saved yet: it is lost when you leave the room.</span>
+          <button
+            type="button"
+            class="btn btn-ghost btn-sm"
+            onClick={() => showRecording(unsavedRecording)}
+          >
+            Save it
+          </button>
+        </div>
       ) : (
         hint && (
           <div class="banner banner-warn" role="status" data-testid="connectivity-hint">
@@ -377,7 +429,17 @@ export function Room(props: {
           setRecordingFiles(null);
           setLeaveAfterRecording(null);
         }}
+        onSaved={(f) => s.markRecordingSaved(f)}
         onLeave={leaveAfterRecording ?? undefined}
+      />
+      <LeaveSheet
+        open={!!confirmLeave}
+        unfinished={unfinished}
+        onStay={() => setConfirmLeave(null)}
+        onLeave={() => {
+          setConfirmLeave(null);
+          confirmLeave?.();
+        }}
       />
       <Toasts toasts={s.toasts} />
     </div>

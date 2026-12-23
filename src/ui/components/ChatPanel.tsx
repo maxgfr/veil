@@ -1,5 +1,7 @@
 import type { JSX } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { MAX_PARTS } from "../../features/chat";
+import { MAX_CHAT_LENGTH } from "../../mesh/protocol";
 import { myLang } from "../language";
 import type { RoomSession } from "../session";
 import { settings } from "../settings";
@@ -10,7 +12,11 @@ import { Icon } from "./Icons";
 export function ChatPanel(props: { session: RoomSession; onClose?: () => void }): JSX.Element {
   const s = props.session;
   s.tick.value;
-  const [text, setText] = useState("");
+  const [text, setText] = useState(s.draft);
+  const write = (t: string) => {
+    s.draft = t;
+    setText(t);
+  };
   const list = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const stick = useRef(true);
@@ -30,7 +36,11 @@ export function ChatPanel(props: { session: RoomSession; onClose?: () => void })
   const send = () => {
     const t = text;
     if (!t.trim()) return;
-    setText("");
+    if (t.length > MAX_PARTS * MAX_CHAT_LENGTH) {
+      s.toast("That text is too long for the chat: send it as a file.", "warn");
+      return;
+    }
+    write("");
     stick.current = true;
     void s.sendText(t);
   };
@@ -98,14 +108,18 @@ export function ChatPanel(props: { session: RoomSession; onClose?: () => void })
               ) : !m.mine ? (
                 <TheirText text={m.text} />
               ) : (
-                <div class="bubble">
+                <div class="bubble" dir="auto">
                   {m.text}
                   {m.mine && (
                     <span
                       class="receipt"
                       title={m.delivered.size ? `Delivered to ${m.delivered.size}` : "Sent"}
                     >
-                      <Icon name="check" size={14} />
+                      {m.delivered.size === 0 && m.to.size === 0 ? (
+                        "Goes out when someone joins"
+                      ) : (
+                        <Icon name="check" size={14} />
+                      )}
                       {m.delivered.size > 0 && <span class="tabular">{m.delivered.size}</span>}
                     </span>
                   )}
@@ -153,9 +167,9 @@ export function ChatPanel(props: { session: RoomSession; onClose?: () => void })
           placeholder="Message"
           aria-label="Message"
           data-testid="composer"
-          maxLength={8000}
+          dir="auto"
           onInput={(e) => {
-            setText(e.currentTarget.value);
+            write(e.currentTarget.value);
             s.chat.setTyping(e.currentTarget.value.length > 0);
           }}
           onKeyDown={(e) => {
@@ -232,7 +246,7 @@ function TheirText(props: { text: string }): JSX.Element {
 
   return (
     <>
-      <div class="bubble" lang={shown ? mine : (lang ?? undefined)}>
+      <div class="bubble" dir="auto" lang={shown ? mine : (lang ?? undefined)}>
         {shown ? current : props.text}
       </div>
       {offer !== "no" && (

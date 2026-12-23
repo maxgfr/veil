@@ -54,6 +54,7 @@ export function FileCard(props: { view: FileView; session: RoomSession }): JSX.E
           href={inc.url}
           download={inc.name}
           data-testid="file-save"
+          onClick={() => session.files.markSaved(inc.id)}
         >
           <Icon name="download" size={16} />
           Save
@@ -69,6 +70,18 @@ export function FileCard(props: { view: FileView; session: RoomSession }): JSX.E
           Cancel
         </button>
       );
+    } else if (inc.again) {
+      // Declined, cancelled or failed, and still on offer.
+      actions = (
+        <button
+          type="button"
+          class="btn btn-secondary btn-sm"
+          data-testid="file-again"
+          onClick={() => void session.acceptFile(inc.id)}
+        >
+          {inc.state === "declined" ? "Accept" : "Try again"}
+        </button>
+      );
     }
   } else {
     const out = view.file;
@@ -76,7 +89,7 @@ export function FileCard(props: { view: FileView; session: RoomSession }): JSX.E
     const best = progress.length ? Math.max(...progress) : 0;
     pct = out.size ? (best / out.size) * 100 : 0;
     status = out.cancelled
-      ? "Cancelled"
+      ? (out.error ?? "Cancelled")
       : out.done.size
         ? `Delivered to ${out.done.size}`
         : progress.length
@@ -109,7 +122,7 @@ export function FileCard(props: { view: FileView; session: RoomSession }): JSX.E
         <Icon name="file" size={22} />
       </div>
       <div class="file-main">
-        <div class="file-name" title={f.name}>
+        <div class="file-name" title={f.name} dir="auto">
           {f.name}
         </div>
         <div class="file-meta">

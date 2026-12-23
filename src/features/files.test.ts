@@ -2,7 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { sha256 as nobleSha256 } from "@noble/hashes/sha2.js";
 import { type Bytes, concat, randomBytes, toHex } from "../crypto/bytes";
 import type { AppMessage, Frame } from "../mesh/protocol";
-import { CHUNK_SIZE, chunkCount, type FilePeer, Files, type Sink, WINDOW } from "./files";
+import {
+  CHUNK_SIZE,
+  chunkCount,
+  cleanName,
+  type FilePeer,
+  Files,
+  isLeftover,
+  NO_SPACE,
+  type Sink,
+  UnreadableFile,
+  WINDOW,
+} from "./files";
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -206,6 +217,139 @@ describe("files", () => {
     b.decline(kept.id);
     await a.reannounce();
     expect(b.incoming.get(kept.id)?.pub.state).toBe("declined");
+  });
+
+  test("a folder, or a file that cannot be opened, is refused before anyone is told", async () => {
+    const { a, b } = setup();
+    const folder = new Blob(["x"]);
+    folder.slice = () => {
+      const part = new Blob([]);
+      part.arrayBuffer = () => Promise.reject(new DOMException("", "NotFoundError"));
+      return part;
+    };
+    await expect(a.offer(folder, "holiday photos")).rejects.toBeInstanceOf(UnreadableFile);
+    expect(a.outgoing.size).toBe(0);
+    expect(b.incoming.size).toBe(0);
+  });
+
+  test("a file changed on disk while it is sent stops the receiver instead of leaving it waiting", async () => {
+    const { a, b } = setup();
+    const file = new Blob([randomBytes(20 * CHUNK_SIZE)]);
+    const slice = file.slice.bind(file);
+    file.slice = (start = 0, end = file.size) => {
+      const part = slice(start, end);
+      if (start >= 5 * CHUNK_SIZE)
+        part.arrayBuffer = () => Promise.reject(new DOMException("", "NotReadableError"));
+      return part;
+    };
+    const out = await a.offer(file, "moved.bin");
+    const s = testSink();
+    b.accept(out.id, s.sink);
+    await until(() => b.incoming.get(out.id)?.pub.state === "cancelled");
+    expect(s.aborted()).toBe(true);
+    expect(out.cancelled).toBe(true);
+    expect(out.error).toContain("no longer be read");
+  });
+
+  test("a file declined, cancelled or failed can be taken again, whole", async () => {
+    const { a, b } = setup();
+    const data = randomBytes(40 * CHUNK_SIZE + 5);
+    const out = await a.offer(new Blob([data]), "again.bin");
+    b.decline(out.id);
+    b.accept(out.id, testSink().sink);
+    await until(() => (b.incoming.get(out.id)?.pub.next ?? 0) > 2);
+    await b.cancelIncoming(out.id);
+    expect(b.incoming.get(out.id)?.pub.again).toBe(true);
+    b.accept(out.id, {
+      ...testSink().sink,
+      write: () => Promise.reject(new DOMException("full", "QuotaExceededError")),
+    });
+    await until(() => b.incoming.get(out.id)?.pub.state === "failed");
+    expect(b.incoming.get(out.id)?.pub.error).toBe(NO_SPACE);
+    const s = testSink();
+    b.accept(out.id, s.sink);
+    await until(() => b.incoming.get(out.id)?.pub.state === "done");
+    expect(s.bytes()).toEqual(data);
+  });
+
+  test("a file cancelled by its sender cannot be taken again", async () => {
+    const { a, b } = setup();
+    const out = await a.offer(new Blob([randomBytes(10)]), "gone");
+    b.decline(out.id);
+    await a.cancelOutgoing(out.id);
+    expect(b.incoming.get(out.id)?.pub.again).toBe(false);
+  });
+
+  test("a sender silent long enough to leave the roster comes back: the transfer goes on", async () => {
+    const { a, b, link, A, B, required } = setup();
+    const data = randomBytes(300 * CHUNK_SIZE + 10);
+    const out = await a.offer(new Blob([data]), "tunnel.bin");
+    const waiting = await a.offer(new Blob([randomBytes(10)]), "still on offer");
+    const s = testSink();
+    b.accept(out.id, s.sink);
+    await until(() => (b.incoming.get(out.id)?.pub.next ?? 0) >= 10);
+    link.up = false;
+    b.onLinkDown(A);
+    a.onLinkDown(B);
+    b.onMemberLeft(A, false);
+    expect(b.incoming.get(out.id)?.pub.state).toBe("paused");
+    expect(b.incoming.get(waiting.id)?.pub.state).toBe("cancelled");
+    expect(s.aborted()).toBe(false);
+    await wait(20);
+    link.up = true;
+    link.ackedChunks = link.sentChunks;
+    b.onMemberJoined(A);
+    // The room drops its requirement with the member: it is asked for again.
+    expect(required).toEqual([A, A]);
+    await until(() => b.incoming.get(out.id)?.pub.state === "done");
+    expect(s.bytes()).toEqual(data);
+    expect(b.incoming.get(waiting.id)?.pub.state).toBe("offered");
+  });
+
+  test("a sender who said goodbye ends the transfer", async () => {
+    const { a, b, A } = setup();
+    const out = await a.offer(new Blob([randomBytes(200 * CHUNK_SIZE)]), "x");
+    const s = testSink();
+    b.accept(out.id, s.sink);
+    await until(() => (b.incoming.get(out.id)?.pub.next ?? 0) > 0);
+    b.onMemberLeft(A);
+    expect(b.incoming.get(out.id)?.pub.state).toBe("failed");
+    expect(b.incoming.get(out.id)?.pub.again).toBe(false);
+  });
+
+  test("says what closing the room would lose", async () => {
+    const { a, b } = setup();
+    const out = await a.offer(new Blob([randomBytes(300 * CHUNK_SIZE)]), "report.pdf");
+    expect(b.unfinished()).toEqual({ receiving: [], sending: [], unsaved: [] });
+    b.accept(out.id, testSink().sink);
+    await until(() => (b.incoming.get(out.id)?.pub.next ?? 0) > 0);
+    expect(b.unfinished().receiving).toEqual(["report.pdf"]);
+    expect(a.unfinished().sending).toEqual(["report.pdf"]);
+    await until(() => b.incoming.get(out.id)?.pub.state === "done");
+    await until(() => a.unfinished().sending.length === 0);
+    expect(b.unfinished()).toEqual({ receiving: [], sending: [], unsaved: ["report.pdf"] });
+    b.markSaved(out.id);
+    expect(b.unfinished().unsaved).toEqual([]);
+  });
+
+  test("names lose the characters that disguise them, and keep the rest", () => {
+    expect(cleanName("invoice\u202Efdp.exe")).toBe("invoicefdp.exe");
+    expect(cleanName("a\nb\u0000.txt")).toBe("ab.txt");
+    expect(cleanName("تقرير 📎.pdf")).toBe("تقرير 📎.pdf");
+    expect(cleanName(" \u2066 ")).toBe("file");
+  });
+
+  test("temporary files of another open tab are left alone, the others go", () => {
+    const mine = "0123456789abcdef";
+    const other = "fedcba9876543210";
+    const open = new Set([mine, other]);
+    expect(isLeftover(`veil-${other}-AAAAAAAAAAAA`, open, mine)).toBe(false);
+    expect(isLeftover(`veil-${other}-AAAAAAAAAAAA`, new Set([mine]), mine)).toBe(true);
+    // From a room this tab has left, or from an earlier version.
+    expect(isLeftover(`veil-${mine}-AAAAAAAAAAAA`, open, mine)).toBe(true);
+    expect(isLeftover("veil-AbC-_9xYz012", open, mine)).toBe(true);
+    // Another site of the same origin.
+    expect(isLeftover("sealbin-1", open, mine)).toBe(false);
   });
 
   test("accepting asks for a direct link to the sender", async () => {

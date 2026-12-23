@@ -26,6 +26,14 @@ describe("room", () => {
     expect(parseRoomMode(`${files}?fbclid=x`)).toBe("files");
   });
 
+  test("a link whose # was escaped on the way still opens its room", () => {
+    const key = newRoomKey();
+    const files = `https://maxgfr.github.io/veil/%23files%2F${encodeRoomKey(key)}`;
+    expect(parseRoomLink(files)).toEqual(key);
+    expect(parseRoomMode(files)).toBe("files");
+    expect(parseRoomLink(`https://maxgfr.github.io/veil/%23${encodeRoomKey(key)}`)).toEqual(key);
+  });
+
   test("files links open the files interface and carry the same key", () => {
     const key = newRoomKey();
     const files = roomLink("https://maxgfr.github.io/veil/", key, "files");

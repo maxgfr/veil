@@ -172,3 +172,51 @@ test("scheduling fits a 360 px screen without horizontal scrolling", async ({ br
   expect(a.errors).toEqual([]);
   await a.ctx.close();
 });
+
+test("a meeting removed by mistake comes back with the same link", async ({ browser }) => {
+  const a = await member(browser);
+  const page = a.page;
+  await page.goto("http://localhost:4173/?nosw");
+  await page.getByTestId("schedule").click();
+  const sheet = page.getByTestId("schedule-sheet");
+  await sheet.getByLabel("Date").fill((await tomorrowAtTen(page)).date);
+  await sheet.getByTestId("schedule-create").click();
+  const link = await sheet.getByTestId("schedule-link").inputValue();
+  await sheet.getByRole("button", { name: "Done" }).click();
+
+  await page.getByTestId("meeting-remove").click();
+  await expect(page.getByTestId("upcoming")).toHaveCount(0);
+  await page.getByTestId("meeting-undo").click();
+  await expect(page.getByTestId("meeting-removed")).toHaveCount(0);
+  await page.reload();
+  await page.getByTestId("meeting-join").click();
+  expect(new URL(page.url()).hash).toBe(new URL(link).hash);
+  await a.ctx.close();
+});
+
+test("a clipboard the browser refuses is said, and the link is selected instead", async ({
+  browser,
+}) => {
+  const a = await member(browser);
+  const page = a.page;
+  await a.ctx.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: () => Promise.reject(new DOMException("", "NotAllowedError")) },
+    });
+    document.execCommand = () => false;
+  });
+  await page.goto("http://localhost:4173/?nosw");
+  await page.getByTestId("schedule").click();
+  const sheet = page.getByTestId("schedule-sheet");
+  await sheet.getByLabel("Date").fill((await tomorrowAtTen(page)).date);
+  await sheet.getByTestId("schedule-create").click();
+  await sheet.getByRole("button", { name: "Copy" }).click();
+  await expect(sheet.getByRole("button", { name: "Couldn't copy" })).toBeVisible();
+  const selected = await sheet
+    .getByTestId("schedule-link")
+    .evaluate((el: HTMLInputElement) =>
+      el.value.slice(el.selectionStart ?? 0, el.selectionEnd ?? 0),
+    );
+  expect(selected).toBe(await sheet.getByTestId("schedule-link").inputValue());
+  await a.ctx.close();
+});

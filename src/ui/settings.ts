@@ -231,6 +231,31 @@ async function bringBackTurn(sealer: Sealer): Promise<void> {
   }
 }
 
+/**
+ * Takes over what another tab just saved: this one would otherwise write its older copy back over
+ * it with the next change. The TURN password comes from its own sealed record.
+ */
+export function adoptStored(raw: string | null, sealer: Sealer = turnSealer): Promise<void> {
+  // Cleared, not changed: what this tab holds is the last copy.
+  if (raw === null) return Promise.resolve();
+  settings.value = parseSettings(raw);
+  return bringBackTurn(sealer);
+}
+
+/** Keeps the preferences in step with the other tabs, which fire `storage` events here. */
+export function followOtherTabs(target: EventTarget): void {
+  target.addEventListener("storage", (e) => {
+    const { key } = e as StorageEvent;
+    if (key !== KEY && key !== TURN_KEY) return;
+    try {
+      void adoptStored(localStorage.getItem(KEY));
+    } catch {
+      // Storage refused since: keep what this tab has.
+    }
+  });
+}
+if (typeof window !== "undefined") followOtherTabs(window);
+
 /** Settles when `p` does, or after `ms` whatever happens: storage that never answers must not block. */
 export function settleWithin(p: Promise<unknown>, ms: number): Promise<void> {
   return new Promise((resolve) => {

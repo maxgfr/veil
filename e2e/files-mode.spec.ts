@@ -275,3 +275,96 @@ test("two recipients can download the same file concurrently and verify identica
     await person.ctx.close();
   }
 });
+
+test("a declined file can still be taken, and leaving before saving it asks first", async ({
+  browser,
+}) => {
+  const a = await member(browser);
+  const b = await member(browser);
+  await b.ctx.addInitScript(() => {
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  });
+  await a.page.goto("http://localhost:4173/?nosw");
+  await a.page.getByTestId("send-files").click();
+  await a.page.getByTestId("nick").fill("Ada");
+  await a.page.getByTestId("enter-room").click();
+  await closeSheets(a.page);
+  await joinRoom(b, a.page.url(), "Bob");
+  await closeSheets(b.page);
+  await waitMembers(a.page, 1);
+  await waitLinks(a.page, 1);
+  const data = Buffer.from("taken after all");
+  await a.page
+    .getByTestId("files-input")
+    .setInputFiles({ name: "contract.txt", mimeType: "text/plain", buffer: data });
+  const panel = b.page.getByTestId("files-panel");
+  await panel.getByRole("button", { name: "Decline" }).click();
+  await panel.getByTestId("file-again").click();
+  await expect(panel.locator("[data-testid=file-card][data-state=done]")).toBeVisible();
+
+  await b.page.getByTestId("leave").click();
+  await expect(b.page.getByTestId("leave-sheet")).toContainText("contract.txt");
+  await b.page.getByTestId("leave-stay").click();
+  await expect(b.page.getByTestId("room")).toBeVisible();
+
+  const download = b.page.waitForEvent("download");
+  await panel.getByTestId("file-save").click();
+  expect(readFileSync(await (await download).path())).toEqual(data);
+  await b.page.getByTestId("leave").click();
+  await expect(b.page.getByTestId("new-room")).toBeVisible();
+  expect(b.errors).toEqual([]);
+  await a.ctx.close();
+  await b.ctx.close();
+});
+
+test("a room opened in a second tab leaves the first one's received file alone", async ({
+  browser,
+  browserName,
+}) => {
+  test.skip(browserName === "webkit", "Two pages of one context: covered on Chromium");
+  const a = await member(browser);
+  const b = await member(browser);
+  await b.ctx.addInitScript(() => {
+    delete (window as { showSaveFilePicker?: unknown }).showSaveFilePicker;
+  });
+  await a.page.goto("http://localhost:4173/?nosw");
+  await a.page.getByTestId("send-files").click();
+  await a.page.getByTestId("nick").fill("Ada");
+  await a.page.getByTestId("enter-room").click();
+  await closeSheets(a.page);
+  await joinRoom(b, a.page.url(), "Bob");
+  await closeSheets(b.page);
+  await waitMembers(a.page, 1);
+  const data = Buffer.alloc(300_000, 9);
+  await a.page
+    .getByTestId("files-input")
+    .setInputFiles({ name: "keep.bin", mimeType: "application/octet-stream", buffer: data });
+  const panel = b.page.getByTestId("files-panel");
+  await panel.getByTestId("file-accept").click();
+  await expect(panel.locator("[data-testid=file-card][data-state=done]")).toBeVisible();
+
+  const second = await b.ctx.newPage();
+  await second.goto("http://localhost:4173/?nosw");
+  await second.getByTestId("new-room").click();
+  await second.getByTestId("nick").fill("Bob");
+  await second.getByTestId("enter-room").click();
+  await expect(second.getByTestId("room")).toBeVisible();
+  // The clean-up of temporary files runs as a room opens.
+  await second.waitForTimeout(1000);
+
+  const kept = await b.page.evaluate(async () => {
+    const link = document.querySelector<HTMLAnchorElement>("[data-testid=file-save]");
+    const dir = await navigator.storage.getDirectory();
+    const names: string[] = [];
+    for await (const name of (dir as unknown as { keys(): AsyncIterable<string> }).keys())
+      names.push(name);
+    return { href: link?.href ?? "", files: names.filter((n) => n.startsWith("veil-")).length };
+  });
+  expect(kept.href).toMatch(/^blob:/);
+  expect(kept.files).toBe(1);
+  const download = b.page.waitForEvent("download");
+  await panel.getByTestId("file-save").click();
+  expect(sha(readFileSync(await (await download).path()))).toBe(sha(data));
+  await a.ctx.close();
+  await b.ctx.close();
+});

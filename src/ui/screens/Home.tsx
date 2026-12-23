@@ -2,6 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import { parseRoomLink, parseRoomMode, type RoomMode } from "../../crypto/room";
 import { Icon, Logo } from "../components/Icons";
+import { Passphrase } from "../components/Passphrase";
 import { QrScanner } from "../components/QrScanner";
 import { Sheet } from "../components/Sheet";
 import { Upcoming } from "../components/Upcoming";
@@ -155,22 +156,18 @@ export function Home(props: {
             {showPass ? "Room passphrase" : "Add a room passphrase (optional)"}
           </button>
           {showPass && (
-            <label class="field">
-              <input
-                class="input"
-                type="password"
-                value={passphrase}
-                // Never autofill a password saved for this origin: it would silently change the room.
-                autoComplete="new-password"
-                aria-label="Room passphrase"
+            <div class="field">
+              <Passphrase
+                label="Room passphrase"
                 placeholder="Shared separately from the link"
-                onInput={(e) => setPassphrase(e.currentTarget.value)}
+                value={passphrase}
+                onInput={setPassphrase}
               />
               <span class="hint">
                 Mixed into the room key. Send the link and the passphrase through two different
                 channels.
               </span>
-            </label>
+            </div>
           )}
         </div>
       </section>
