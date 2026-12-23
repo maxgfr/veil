@@ -6,6 +6,7 @@ import {
   CHUNK_SIZE,
   chunkCount,
   cleanName,
+  clearTemporaryFiles,
   type FilePeer,
   Files,
   isLeftover,
@@ -353,6 +354,59 @@ describe("files", () => {
     expect(isLeftover("veil-AbC-_9xYz012", open, mine)).toBe(true);
     // Another site of the same origin.
     expect(isLeftover("sealbin-1", open, mine)).toBe(false);
+  });
+
+  test("temporary files stay when nobody can say whether their tab is open", () => {
+    const mine = "0123456789abcdef";
+    const other = "veil-fedcba9876543210-AAAAAAAAAAAA";
+    const older = "veil-AbC-_9xYz012";
+    const hour = 3_600_000;
+    const week = 7 * 24 * hour;
+    // No Web Locks: the other tab cannot be asked.
+    expect(isLeftover(other, null, mine, hour)).toBe(false);
+    // The name of an earlier version, whose tab may still be open.
+    expect(isLeftover(older, new Set([mine]), mine, hour)).toBe(false);
+    // Not for ever: private storage would fill up.
+    expect(isLeftover(other, null, mine, week + hour)).toBe(true);
+    expect(isLeftover(older, null, mine, week + hour)).toBe(true);
+  });
+
+  test("clearing temporary files without Web Locks leaves the recent ones", async () => {
+    const day = 24 * 3_600_000;
+    const files = new Map([
+      ["veil-fedcba9876543210-AAAAAAAAAAAA", Date.now() - 3_600_000],
+      ["veil-fedcba9876543210-BBBBBBBBBBBB", Date.now() - 8 * day],
+      ["veil-AbC-_9xYz012", Date.now() - day],
+      ["sealbin-1", 0],
+    ]);
+    const dir = {
+      async *keys() {
+        yield* [...files.keys()];
+      },
+      getFileHandle: async (n: string) => ({
+        getFile: async () => ({ lastModified: files.get(n) }),
+      }),
+      removeEntry: async (n: string) => void files.delete(n),
+    };
+    const fakes = { storage: { getDirectory: async () => dir }, locks: undefined };
+    const saved = Object.keys(fakes).map(
+      (k) => [k, Object.getOwnPropertyDescriptor(navigator, k)] as const,
+    );
+    for (const [k, value] of Object.entries(fakes))
+      Object.defineProperty(navigator, k, { value, configurable: true });
+    try {
+      await clearTemporaryFiles();
+    } finally {
+      for (const [k, own] of saved) {
+        if (own) Object.defineProperty(navigator, k, own);
+        else Reflect.deleteProperty(navigator, k);
+      }
+    }
+    expect([...files.keys()]).toEqual([
+      "veil-fedcba9876543210-AAAAAAAAAAAA",
+      "veil-AbC-_9xYz012",
+      "sealbin-1",
+    ]);
   });
 
   test("accepting asks for a direct link to the sender", async () => {

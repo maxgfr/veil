@@ -752,37 +752,59 @@ const OPFS_PREFIX = "veil-";
 /** This tab, in the names of its temporary files and of the lock it holds while it is open. */
 const TAB = toHex(randomBytes(8));
 const TAB_LOCK = "veil-files-";
-let holding: Promise<void> | null = null;
+/**
+ * A temporary file nobody can be asked about (no Web Locks, or a name without its tab) is kept this
+ * long: an open tab may still hold it, but private storage must not fill up for ever.
+ */
+const KEEP_UNKNOWN_MS = 7 * 24 * 3_600_000;
+let holding: Promise<boolean> | null = null;
 
-/** Holds this tab's lock until the tab closes: its temporary files are in use meanwhile. */
-function holdFiles(): Promise<void> {
-  holding ??= new Promise<void>((resolve) => {
+/**
+ * Holds this tab's lock until the tab closes: its temporary files are in use meanwhile. False when
+ * it cannot, and other tabs would take ours for closed.
+ */
+function holdFiles(): Promise<boolean> {
+  holding ??= new Promise<boolean>((resolve) => {
     const locks = navigator.locks as LockManager | undefined;
-    if (!locks) return resolve();
+    if (!locks) return resolve(false);
     locks
       .request(`${TAB_LOCK}${TAB}`, () => {
-        resolve();
+        resolve(true);
         return new Promise<never>(() => {});
       })
-      .catch(() => resolve());
+      .catch(() => resolve(false));
   });
   return holding;
 }
 
-/** The tabs still open that may hold received files or recordings not saved yet. */
-async function openTabs(): Promise<Set<string>> {
+/**
+ * The tabs still open that may hold received files or recordings not saved yet; null when this
+ * browser cannot tell.
+ */
+async function openTabs(): Promise<Set<string> | null> {
   const state = await (navigator.locks as LockManager | undefined)?.query().catch(() => null);
+  if (!state) return null;
   const out = new Set<string>();
-  for (const { name } of state?.held ?? [])
+  for (const { name } of state.held ?? [])
     if (name?.startsWith(TAB_LOCK)) out.add(name.slice(TAB_LOCK.length));
   return out;
 }
 
-/** Whether a temporary file belongs to nobody any more: not ours to keep, nor another open tab's. */
-export function isLeftover(entry: string, open: ReadonlySet<string>, tab = TAB): boolean {
+/**
+ * Whether a temporary file belongs to nobody any more: not ours to keep, nor another open tab's.
+ * When its tab cannot be known, only its age (ms) says so.
+ */
+export function isLeftover(
+  entry: string,
+  open: ReadonlySet<string> | null,
+  tab = TAB,
+  age = Number.POSITIVE_INFINITY,
+): boolean {
   if (!entry.startsWith(OPFS_PREFIX)) return false;
   const owner = /^veil-([0-9a-f]{16})-/.exec(entry)?.[1];
-  return owner === undefined || owner === tab || !open.has(owner);
+  if (owner === tab) return true;
+  if (owner === undefined || !open) return age > KEEP_UNKNOWN_MS;
+  return !open.has(owner);
 }
 
 async function opfsSink(name: string, size: number): Promise<Sink | null> {
@@ -793,9 +815,10 @@ async function opfsSink(name: string, size: number): Promise<Sink | null> {
   if (room?.quota !== undefined && room.usage !== undefined && room.quota - room.usage < size)
     throw new DOMException(NO_SPACE, "QuotaExceededError");
   try {
-    await holdFiles();
+    const held = await holdFiles();
     const dir = await storage.getDirectory();
-    const entry = `${OPFS_PREFIX}${TAB}-${toB64u(randomBytes(9))}`;
+    // Named after this tab only while its lock says that the tab is open.
+    const entry = `${OPFS_PREFIX}${held ? `${TAB}-` : ""}${toB64u(randomBytes(9))}`;
     const handle = (await dir.getFileHandle(entry, { create: true })) as unknown as FsFileHandle;
     if (typeof handle.createWritable !== "function") {
       await dir.removeEntry(entry);
@@ -822,18 +845,28 @@ async function opfsSink(name: string, size: number): Promise<Sink | null> {
 
 /**
  * Removes temporary files left in the origin's private storage by a previous session. The files of
- * another tab still open stay: they may be received and not saved yet.
+ * another tab still open stay, and for a week those that may be one's: they may be received and not
+ * saved yet.
  */
 export async function clearTemporaryFiles(): Promise<void> {
   try {
     const dir = await navigator.storage?.getDirectory?.();
     if (!dir) return;
-    const open = await openTabs();
     const names: string[] = [];
-    for await (const key of (dir as unknown as { keys(): AsyncIterable<string> }).keys()) {
-      if (isLeftover(key, open)) names.push(key);
-    }
-    await Promise.all(names.map((n) => dir.removeEntry(n).catch(() => {})));
+    for await (const key of (dir as unknown as { keys(): AsyncIterable<string> }).keys())
+      if (key.startsWith(OPFS_PREFIX)) names.push(key);
+    // Asked after the list was made: a tab holds its lock before it creates a file.
+    const open = await openTabs();
+    await Promise.all(
+      names.map(async (n) => {
+        try {
+          const { lastModified } = await (await dir.getFileHandle(n)).getFile();
+          if (isLeftover(n, open, TAB, Date.now() - lastModified)) await dir.removeEntry(n);
+        } catch {
+          // Gone already, or in use: left alone.
+        }
+      }),
+    );
   } catch {
     // Private storage unavailable: nothing to clean.
   }
