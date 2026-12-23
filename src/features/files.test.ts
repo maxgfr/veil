@@ -199,11 +199,20 @@ describe("files", () => {
     b.decline(one.id);
     expect(b.incoming.get(one.id)?.pub.state).toBe("declined");
     const two = await a.offer(new Blob([randomBytes(30 * CHUNK_SIZE)]), "two");
-    const s = testSink();
-    b.accept(two.id, s.sink);
-    await until(() => (b.incoming.get(two.id)?.pub.next ?? 0) > 0);
-    await a.cancelOutgoing(two.id);
+    // The sender cancels while the first chunk is written: a cancel sent after a pause could come
+    // once the whole file has arrived.
+    const { sink, bytes } = testSink();
+    let cancel: Promise<void> | undefined;
+    b.accept(two.id, {
+      ...sink,
+      write: async (d) => {
+        await sink.write(d);
+        cancel ??= a.cancelOutgoing(two.id);
+      },
+    });
     await until(() => b.incoming.get(two.id)?.pub.state === "cancelled");
+    await cancel;
+    expect(bytes().length).toBeLessThan(30 * CHUNK_SIZE);
   });
 
   test("a latecomer hears the files still on offer, once each", async () => {
