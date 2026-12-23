@@ -1,7 +1,7 @@
 /**
  * Production build: Bun.build on the HTML entrypoint, hashed assets, relative
- * paths (the site lives under /veil/), CSP + security metas injected into the
- * page, and a generated service worker that precaches every hashed asset.
+ * paths (they work wherever the site is served), CSP + security metas injected
+ * into the page, and a generated service worker that precaches every hashed asset.
  *
  * The build fails if the resulting page contains an inline script or a
  * reference to an external origin.
@@ -112,7 +112,7 @@ export function auditHtml(html: string): void {
   for (const m of html.matchAll(/\b(?:src|href)\s*=\s*"([^"]*)"/gi)) {
     const url = m[1] ?? "";
     if (/^(?:[a-z]+:)?\/\//i.test(url)) fail(`external URL in index.html: ${url}`);
-    if (url.startsWith("/")) fail(`absolute path in index.html (breaks the /veil/ base): ${url}`);
+    if (url.startsWith("/")) fail(`absolute path in index.html (breaks any other base): ${url}`);
   }
 }
 
@@ -201,9 +201,10 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   auditHtml(html);
   await writeFile(htmlPath, html);
 
-  // 5. Service worker, versioned by the content hash of everything it caches.
+  // 5. Service worker, versioned by the content hash of everything it caches: not move.html,
+  //    which copies the data of the old address and takes the network anyway.
   const files = (await listFiles(outdir)).filter(
-    (f) => f !== "sw.js" && !f.startsWith(`${LAZY_DIR}/`),
+    (f) => f !== "sw.js" && f !== "move.html" && !f.startsWith(`${LAZY_DIR}/`),
   );
   const hash = createHash("sha256");
   for (const f of files) {

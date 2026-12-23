@@ -6,8 +6,8 @@
  * interrupted by an update. The files of the previous version stay while
  * another tab may still run it, so what it loads later still exists.
  *
- * Only `veil-*` caches are ours: the origin is shared with other apps, which
- * keep their on-device models in `webllm/*` and `transformers-cache`.
+ * Only `veil-*` caches are ours: other apps may share the origin, as at the old
+ * address, and keep their on-device models in `webllm/*` and `transformers-cache`.
  */
 
 // A module: these interfaces stay local rather than merge with the DOM's.
@@ -67,6 +67,8 @@ sw.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== sw.location.origin) return;
+  // The page that copies the data of the old address is a page of its own, not the app's.
+  if (url.pathname.endsWith("/move.html")) return;
   e.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);

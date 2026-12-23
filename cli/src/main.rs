@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::io::AsyncBufReadExt;
 use webrtc::peer_connection::RTCIceServer;
 
-const DEFAULT_BASE: &str = "https://maxgfr.github.io/veil/";
+const DEFAULT_BASE: &str = "https://veil.maxgfr.fr/";
 const DEFAULT_STUN: [&str; 2] = ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"];
 
 #[derive(Parser)]
@@ -190,7 +190,7 @@ fn human(n: u64) -> String {
 }
 
 fn parse_link(link: &str) -> Result<[u8; 32]> {
-    crypto::parse_room_link(link).context("not a Veil room link (expected …/veil/#<key>)")
+    crypto::parse_room_link(link).context("not a Veil room link (expected https://…/#<key>)")
 }
 
 fn announce_room(base: &str, key: &[u8; 32], has_passphrase: bool, files: bool) {

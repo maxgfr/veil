@@ -158,8 +158,9 @@ attempt shows up as emojis that don't match.
   (nickname, transports, relays, STUN/TURN) and the meetings you schedule. A
   scheduled meeting is stored with its link, so this device keeps its room key:
   the same trust as the browser holding the open room, and it never leaves the
-  device (the `.ics` file is built in the page). Every `maxgfr.github.io` site
-  shares this origin's storage, so the meetings and the TURN password are
+  device (the `.ics` file is built in the page). The app has had its own origin,
+  `veil.maxgfr.fr`, since it left `maxgfr.github.io`, whose sites all share one
+  storage; there as here, the meetings and the TURN password are
   stored sealed by llm-connect's `sealedStore` (PQBox under a
   random key kept in IndexedDB, `veil-sealed`), never in clear.
   Messages live in memory;
@@ -187,9 +188,11 @@ attempt shows up as emojis that don't match.
 - **Scheduled meetings keep the key**: a scheduled meeting's link, and so its
   room key, stays on this device until you delete the meeting or 12 hours
   after it ends. It is sealed, so a copy of the storage alone yields nothing,
-  but anything that can run code in this origin (malware, a shared account,
-  another `maxgfr.github.io` site you visit) can have the browser unseal it
-  and join that room. The same holds for a TURN password.
+  but anything that can run code in this origin (malware, a shared account)
+  can have the browser unseal it and join that room. The same holds for a TURN
+  password. What you kept at the old address, `maxgfr.github.io/veil/`, stays
+  there until you clear it, and any other `maxgfr.github.io` site you visit can
+  do the same with it.
 - **No forward secrecy while you stay in the room**: every sender key is sealed
   to a member's KEM key, which lasts as long as their session, and frames pass
   through other members. Someone who recorded those frames and later takes the

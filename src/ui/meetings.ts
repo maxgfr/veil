@@ -2,10 +2,10 @@
  * Scheduled meetings, kept on this device only (localStorage). A meeting is a
  * plain room link plus a title and a time: the room itself exists whenever
  * people open the link. The link holds the room key, so it never leaves the
- * device from here, and the list is stored sealed (secrets.ts): every
- * maxgfr.github.io site can read this origin's localStorage. Every read is
- * defensive: storage may be unavailable or corrupted, and anything malformed
- * is dropped.
+ * device from here, and the list is stored sealed (secrets.ts): at the old
+ * address, on maxgfr.github.io, other sites could read this origin's
+ * localStorage. Every read is defensive: storage may be unavailable or
+ * corrupted, and anything malformed is dropped.
  */
 import { type Signal, signal } from "@preact/signals";
 import { parseRoomLink } from "../crypto/room";

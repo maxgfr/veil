@@ -1,8 +1,8 @@
 /**
  * Secrets this device keeps between visits: scheduled meetings (their links
- * hold room keys) and a TURN password. Every maxgfr.github.io site shares
- * this origin's storage, so none of them is ever stored in clear: each is
- * sealed by llm-connect's PQBox store with a random key in IndexedDB.
+ * hold room keys) and a TURN password. The old address, on maxgfr.github.io,
+ * shared its storage with other sites, so none of them is ever stored in clear:
+ * each is sealed by llm-connect's PQBox store with a random key in IndexedDB.
  * The named record is authenticated; a copy of the full browser profile or
  * same-origin script can still access the key (see SECURITY.md).
  */

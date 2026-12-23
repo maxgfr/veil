@@ -3,8 +3,9 @@
  * (nickname, transports, relays, STUN/TURN, language, built-in AI): never a room key, a message or
  * a file. Every read is defensive: storage may be unavailable or corrupted.
  *
- * Every maxgfr.github.io site reads this origin's localStorage, so the one secret, a TURN
- * password, is kept out of it in clear: it is stored sealed (secrets.ts) under its own key.
+ * The old address, on maxgfr.github.io, shared its localStorage with other sites, so the one
+ * secret, a TURN password, is kept out of it in clear: it is stored sealed (secrets.ts) under
+ * its own key.
  */
 import { signal } from "@preact/signals";
 import { DEFAULT_RELAYS, DEFAULT_TRACKERS } from "../signal/defaults";

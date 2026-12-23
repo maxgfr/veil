@@ -3,12 +3,12 @@
 Private rooms between browsers: chat, files of any size and audio/video calls,
 peer-to-peer and end-to-end encrypted. No account, no backend, nothing stored.
 
-**→ [maxgfr.github.io/veil](https://maxgfr.github.io/veil/)** · installable as an app on phone and desktop.
+**→ [veil.maxgfr.fr](https://veil.maxgfr.fr/)** · installable as an app on phone and desktop.
 Terminal users get the same protocol with the [`veil` CLI](#cli).
 
 ## How it works
 
-1. **New room** creates a random 256-bit key. The link is `…/veil/#<key>`: the
+1. **New room** creates a random 256-bit key. The link is `veil.maxgfr.fr/#<key>`: the
    part after `#` is never sent with a request, so neither GitHub Pages nor any
    relay ever sees it (your browser history does keep it, see
    [SECURITY.md](SECURITY.md#known-limits)).
@@ -22,13 +22,13 @@ Terminal users get the same protocol with the [`veil` CLI](#cli).
 4. As soon as one direct connection exists, everything else (new members,
    renegotiation for video) goes through the encrypted peer-to-peer mesh.
 
-|        |                                                                                                                                                                                                                                                                                                                            |
-| ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Chat   | Plain text, delivery receipts, typing indicator. Messages live in memory only.                                                                                                                                                                                                                                             |
-| Files  | No size limit. Streamed from disk to disk in 63 KiB chunks, SHA-256 per chunk and per file, resumes after a disconnection. **Send files** opens a files room (`…/veil/#files/<key>`): no camera or microphone, just a drop zone and every transfer with its progress. Call rooms have the same Files view in a side panel. |
-| Calls  | Camera, microphone, screen sharing; pick the devices and test the microphone in Settings. Media frames are end-to-end encrypted (Encoded Transforms) when the browser supports it, shown by the **E2EE media** badge.                                                                                                      |
-| Rooms  | No participant cap: a partial mesh (about 6 links each) relays data; video goes to the most recent speakers when a device's uplink runs out.                                                                                                                                                                               |
-| Verify | Compare 4 emojis with someone to rule out any interception, even by someone holding the link.                                                                                                                                                                                                                              |
+|        |                                                                                                                                                                                                                                                                                                                       |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Chat   | Plain text, delivery receipts, typing indicator. Messages live in memory only.                                                                                                                                                                                                                                        |
+| Files  | No size limit. Streamed from disk to disk in 63 KiB chunks, SHA-256 per chunk and per file, resumes after a disconnection. **Send files** opens a files room (`…/#files/<key>`): no camera or microphone, just a drop zone and every transfer with its progress. Call rooms have the same Files view in a side panel. |
+| Calls  | Camera, microphone, screen sharing; pick the devices and test the microphone in Settings. Media frames are end-to-end encrypted (Encoded Transforms) when the browser supports it, shown by the **E2EE media** badge.                                                                                                 |
+| Rooms  | No participant cap: a partial mesh (about 6 links each) relays data; video goes to the most recent speakers when a device's uplink runs out.                                                                                                                                                                          |
+| Verify | Compare 4 emojis with someone to rule out any interception, even by someone holding the link.                                                                                                                                                                                                                         |
 
 ### Cryptography
 
@@ -60,8 +60,8 @@ you can add your own TURN server in Settings. Veil runs no TURN server.
 brew install maxgfr/tap/veil
 
 veil send report.pdf photos.zip       # opens a files room, prints its link and a QR code
-veil receive 'https://maxgfr.github.io/veil/#…' --out ~/Downloads
-veil chat 'https://maxgfr.github.io/veil/#…'
+veil receive 'https://veil.maxgfr.fr/#…' --out ~/Downloads
+veil chat 'https://veil.maxgfr.fr/#…'
 veil new [--files]                    # just print a fresh room link
 ```
 
@@ -71,7 +71,8 @@ post-quantum encryption as the browser. Useful options: `--passphrase` (or
 `VEIL_PASSPHRASE`), `--yes` to accept without asking, `--once` to exit after one
 transfer, `--relay`/`--tracker`/`--stun`/`--turn` to choose the network. Prebuilt
 binaries for macOS and Linux are on the
-[releases page](https://github.com/maxgfr/veil/releases).
+[releases page](https://github.com/maxgfr/veil/releases). Links made at the web app's
+old address, `maxgfr.github.io/veil/`, open the same rooms.
 
 ## Development
 

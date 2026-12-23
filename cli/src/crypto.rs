@@ -381,24 +381,27 @@ mod tests {
     #[test]
     fn links() {
         let key = new_room_key();
-        let link = room_link("https://maxgfr.github.io/veil/", &key, false);
+        let link = room_link("https://veil.maxgfr.fr/", &key, false);
         assert_eq!(parse_room_link(&link), Some(key));
-        let files = room_link("https://maxgfr.github.io/veil/", &key, true);
-        assert_eq!(files, format!("https://maxgfr.github.io/veil/#files/{}", b64u(&key)));
+        let files = room_link("https://veil.maxgfr.fr/", &key, true);
+        assert_eq!(files, format!("https://veil.maxgfr.fr/#files/{}", b64u(&key)));
         assert_eq!(parse_room_link(&files), Some(key));
+        // Links made at the old address still open their room.
+        let old = room_link("https://maxgfr.github.io/veil/", &key, true);
+        assert_eq!(parse_room_link(&old), Some(key));
         assert_eq!(parse_room_link(&format!("#other/{}", b64u(&key))), None);
-        assert_eq!(parse_room_link("https://maxgfr.github.io/veil/"), None);
+        assert_eq!(parse_room_link("https://veil.maxgfr.fr/"), None);
         assert_eq!(parse_room_link(&format!("#{}", &b64u(&key)[..42])), None);
     }
 
     #[test]
     fn links_with_trailing_junk() {
         let key = new_room_key();
-        let link = room_link("https://maxgfr.github.io/veil/", &key, false);
+        let link = room_link("https://veil.maxgfr.fr/", &key, false);
         assert_eq!(parse_room_link(&format!("{link}?fbclid=x")), Some(key));
         assert_eq!(parse_room_link(&format!("{link}&utm_source=chat")), Some(key));
         assert_eq!(parse_room_link(&format!("{link}.")), Some(key));
-        let files = room_link("https://maxgfr.github.io/veil/", &key, true);
+        let files = room_link("https://veil.maxgfr.fr/", &key, true);
         assert_eq!(parse_room_link(&format!("{files}?fbclid=x")), Some(key));
         assert_eq!(parse_room_link(&format!("#{}!", &b64u(&key)[..42])), None);
     }

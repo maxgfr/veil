@@ -86,6 +86,11 @@ describe("build output", () => {
     }
   });
 
+  test("the page that copies the data of the old address is published, never precached", () => {
+    expect(existsSync(join(dir, "move.html"))).toBe(true);
+    expect(out.files).not.toContain("move.html");
+  });
+
   test("no runtime code comes from a CDN", () => {
     for (const f of out.files.filter((f) => /\.(m?js|css|html)$/.test(f)))
       expect(read(f)).not.toMatch(/cdn\.jsdelivr\.net|unpkg\.com/);
@@ -100,8 +105,8 @@ describe("build output", () => {
     };
     expect(m.display).toBe("standalone");
     expect(m.start_url).toBe("./");
-    // Resolved against the origin, which every maxgfr.github.io app shares: "./" would be theirs too.
-    expect(m.id).toBe("/veil/");
+    // Resolved against the origin, which is the app's own.
+    expect(m.id).toBe("/");
     expect(m.icons.some((i) => i.purpose === "maskable")).toBe(true);
     expect(m.icons.some((i) => i.sizes === "512x512")).toBe(true);
     for (const i of m.icons) expect(existsSync(join(dir, i.src))).toBe(true);

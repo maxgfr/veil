@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { newRoomKey, roomLink } from "../src/crypto/room";
 import { BASE, member } from "./helpers";
 
-// Every maxgfr.github.io site shares this origin's storage: no secret may sit there in clear.
+// Other sites may share this origin's storage, as at the old address: no secret may sit there in clear.
 const dump = () => JSON.stringify({ ...localStorage, ...sessionStorage });
 
 test("the TURN password is stored sealed, and comes back after a reload", async ({ browser }) => {

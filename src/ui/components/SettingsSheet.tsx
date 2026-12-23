@@ -53,7 +53,7 @@ export function SettingsSheet(props: {
   const [relays, setRelays] = useState("");
   const [trackers, setTrackers] = useState("");
   const [stun, setStun] = useState("");
-  // The last save could not be stored (storage of the shared origin full, or blocked).
+  // The last save could not be stored (the browser's storage is full, or blocked).
   const [unsaved, setUnsaved] = useState(false);
   // Lazy: the model catalog and the detection only load once Settings is shown.
   const [AiView, setAiView] = useState<{ C: AiSettingsView } | null>(null);

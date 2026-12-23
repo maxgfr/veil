@@ -7,7 +7,7 @@ const stores = new Map<string, Map<string, string>>();
 let tabs = 1;
 const handlers = new Map<string, Handler>();
 const pathOf = (r: Request | string) =>
-  typeof r === "string" ? r : new URL(r.url).pathname.replace("/veil/", "./");
+  typeof r === "string" ? r : new URL(r.url).pathname.replace("/", "./");
 const cacheOf = (name: string) => {
   const files = stores.get(name) ?? new Map<string, string>();
   stores.set(name, files);
@@ -23,7 +23,7 @@ const world = {
   self: {
     addEventListener: (type: string, fn: Handler) => handlers.set(type, fn),
     clients: { claim: async () => {}, matchAll: async () => Array(tabs).fill({}) },
-    location: new URL("https://maxgfr.github.io/veil/sw.js"),
+    location: new URL("https://veil.maxgfr.fr/sw.js"),
     skipWaiting: async () => {},
   },
   caches: {
@@ -59,7 +59,7 @@ async function activate(): Promise<void> {
 async function get(path: string): Promise<string> {
   const answers: Promise<Response>[] = [];
   handlers.get("fetch")?.({
-    request: new Request(`https://maxgfr.github.io/veil/${path}`),
+    request: new Request(`https://veil.maxgfr.fr/${path}`),
     respondWith: (r: Promise<Response>) => void answers.push(r),
   });
   const res = await answers[0];
@@ -87,5 +87,10 @@ describe("service worker", () => {
     tabs = 1;
     await activate();
     expect([...stores.keys()].sort()).toEqual(["kanbo-1", "veil-new"]);
+  });
+
+  test("the page that copies the data of the old address is left to the network", async () => {
+    stores.set("veil-new", new Map([["./", "the app"]]));
+    await expect(get("move.html")).rejects.toThrow("not handled");
   });
 });

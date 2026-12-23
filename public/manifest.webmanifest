@@ -2,7 +2,7 @@
   "name": "Veil",
   "short_name": "Veil",
   "description": "Serverless, end-to-end encrypted rooms for chat, files and calls. Peer-to-peer, no account.",
-  "id": "/veil/",
+  "id": "/",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
