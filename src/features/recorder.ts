@@ -132,7 +132,7 @@ export class Track {
   constructor(
     readonly rec: MediaRecorder,
     readonly sink: Sink,
-    onWriteError: () => void = () => {},
+    private readonly onWriteError: () => void = () => {},
   ) {
     rec.ondataavailable = (e) => {
       if (e.data.size === 0) return;
@@ -147,22 +147,28 @@ export class Track {
     };
   }
 
-  /** Stops the recorder, flushes the last chunk, returns the URL or null. */
+  /**
+   * Stops the recorder, flushes the last chunk, returns the URL or null. Never rejects: the other
+   * part of the recording must not be lost with this one.
+   */
   async finish(): Promise<string | null> {
-    if (this.rec.state !== "inactive") {
-      const stopped = new Promise<void>((resolve) => {
-        this.rec.onstop = () => resolve();
-      });
-      this.rec.stop();
-      await stopped;
+    try {
+      if (this.rec.state !== "inactive") {
+        const stopped = new Promise<void>((resolve) => {
+          this.rec.onstop = () => resolve();
+        });
+        this.rec.stop();
+        await stopped;
+      }
+      await this.chain;
+      if (!this.failed) return await this.sink.close();
+    } catch (err) {
+      this.failed = err;
+      this.onWriteError();
     }
-    await this.chain;
-    if (this.failed) {
-      await this.sink.abort();
-      console.warn("recording failed", this.failed);
-      return null;
-    }
-    return this.sink.close();
+    console.warn("recording failed", this.failed);
+    await this.sink.abort().catch(() => {});
+    return null;
   }
 }
 

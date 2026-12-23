@@ -3,6 +3,7 @@ import {
   gridLayout,
   initials,
   pickMime,
+  Recorder,
   type Rect,
   recordingNames,
   spotlightLayout,
@@ -156,6 +157,42 @@ describe("Track", () => {
     expect(seen.reports).toBe(1);
     expect(await track.finish()).toBeNull();
     expect(seen.aborts).toBe(1);
+  });
+});
+
+describe("Recorder", () => {
+  test("a part whose file cannot be closed is reported, and the other part is kept", async () => {
+    const warnings: string[] = [];
+    const recorder = new Recorder({
+      sources: () => [],
+      sink: async () => null,
+      onWriteError: () => void warnings.push("full"),
+    });
+    const aborted: string[] = [];
+    const part = (name: string, close: () => Promise<string>) =>
+      new Track(
+        { state: "inactive", ondataavailable: null } as unknown as MediaRecorder,
+        {
+          kind: "opfs",
+          write: async () => {},
+          close,
+          abort: async () => void aborted.push(name),
+        },
+        () => void warnings.push(name),
+      );
+    const stopped: string[] = [];
+    // What `start` sets up in a browser: two parts, and the capture to release at the end.
+    Object.assign(recorder, {
+      tracks: {
+        video: part("video", () => Promise.reject(new DOMException("full", "QuotaExceededError"))),
+        audio: part("audio", async () => "blob:audio"),
+      },
+      captured: { getTracks: () => [{ stop: () => void stopped.push("canvas") }] },
+    });
+    expect(await recorder.stop()).toEqual({ video: null, audio: "blob:audio" });
+    expect(warnings).toEqual(["video"]);
+    expect(aborted).toEqual(["video"]);
+    expect(stopped).toEqual(["canvas"]);
   });
 });
 
