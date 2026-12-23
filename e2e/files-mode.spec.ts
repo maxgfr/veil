@@ -5,6 +5,12 @@ import { closeSheets, createRoom, joinRoom, member, waitLinks, waitMembers } fro
 
 const sha = (b: Buffer) => createHash("sha256").update(b).digest("hex");
 
+/** WebKit reports a native diagnostic of its own when a channel closes during a write, the last one of a goodbye included. */
+const unexpected = (errors: string[], browserName: string): string[] =>
+  browserName === "webkit"
+    ? errors.filter((e) => e !== "Error sending binary data through RTCDataChannel.")
+    : errors;
+
 test("a files room has no camera or microphone, and moves files through its Files view", async ({
   browser,
 }) => {
@@ -218,13 +224,8 @@ test("a closed file data channel reconnects and resumes a verified transfer", as
   await expect(a.page.getByTestId("files-panel").getByTestId("file-card")).toContainText(
     "Delivered to 1",
   );
-  // WebKit can report a native diagnostic when a remote channel closes mid-write.
-  const unexpected = (errors: string[]) =>
-    browserName === "webkit"
-      ? errors.filter((e) => e !== "Error sending binary data through RTCDataChannel.")
-      : errors;
-  expect(unexpected(a.errors)).toEqual([]);
-  expect(unexpected(b.errors)).toEqual([]);
+  expect(unexpected(a.errors, browserName)).toEqual([]);
+  expect(unexpected(b.errors, browserName)).toEqual([]);
   await a.ctx.close();
   await b.ctx.close();
 });
@@ -278,6 +279,7 @@ test("two recipients can download the same file concurrently and verify identica
 
 test("a declined file can still be taken, and leaving before saving it asks first", async ({
   browser,
+  browserName,
 }) => {
   const a = await member(browser);
   const b = await member(browser);
@@ -317,7 +319,7 @@ test("a declined file can still be taken, and leaving before saving it asks firs
   await panel.getByTestId("file-kept").click();
   await b.page.getByTestId("leave").click();
   await expect(b.page.getByTestId("new-room")).toBeVisible();
-  expect(b.errors).toEqual([]);
+  expect(unexpected(b.errors, browserName)).toEqual([]);
   await a.ctx.close();
   await b.ctx.close();
 });
