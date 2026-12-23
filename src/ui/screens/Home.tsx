@@ -193,6 +193,9 @@ export function Home(props: {
         <button type="button" class="link-btn" onClick={() => setAbout(true)}>
           How it works
         </button>
+        <a class="link-btn" href="./about/">
+          About Veil
+        </a>
         <a
           class="link-btn"
           href="https://github.com/maxgfr/veil"

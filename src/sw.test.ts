@@ -93,4 +93,10 @@ describe("service worker", () => {
     stores.set("veil-new", new Map([["./", "the app"]]));
     await expect(get("move.html")).rejects.toThrow("not handled");
   });
+
+  test("so are the about pages and what search engines read", async () => {
+    stores.set("veil-new", new Map([["./", "the app"]]));
+    for (const path of ["about/", "about/fr/", "robots.txt", "sitemap.xml", "og.png"])
+      await expect(get(path)).rejects.toThrow("not handled");
+  });
 });

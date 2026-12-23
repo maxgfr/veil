@@ -33,7 +33,6 @@ const HEAD_INJECT = [
   `<meta name="color-scheme" content="light dark" />`,
   `<meta name="theme-color" content="#f6f5f1" media="(prefers-color-scheme: light)" />`,
   `<meta name="theme-color" content="#121316" media="(prefers-color-scheme: dark)" />`,
-  `<meta name="description" content="Serverless, end-to-end encrypted rooms for chat, files and calls. Peer-to-peer, no account." />`,
   `<meta name="apple-mobile-web-app-capable" content="yes" />`,
   `<meta name="mobile-web-app-capable" content="yes" />`,
   `<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />`,
@@ -76,6 +75,18 @@ const NOISE_FILES = {
   simd: "rnnoise_simd.wasm",
 } as const;
 
+/** Read by visitors and search engines, never by the app: published, but not precached. */
+export const SITE_FILES = [
+  "about/index.html",
+  "about/fr/index.html",
+  "robots.txt",
+  "sitemap.xml",
+  "og.png",
+];
+
+/** With move.html, which copies the data of the old address and takes the network anyway. */
+const NOT_PRECACHED = new Set(["sw.js", "move.html", ...SITE_FILES]);
+
 type NoiseAssets = Record<keyof typeof NOISE_FILES, string>;
 
 /** Copies RNNoise's worklet and binaries under content-hashed names; returns their URLs. */
@@ -100,16 +111,24 @@ function assertOk(result: Awaited<ReturnType<typeof Bun.build>>, what: string): 
   }
 }
 
+/** The page's own address, the only absolute one its links may name. */
+const CANONICAL = /<link rel="canonical" href="https:\/\/veil\.maxgfr\.fr\/[^"]*"/g;
+
 /** Throws if the HTML has an inline script, inline handler or external URL. */
 export function auditHtml(html: string): void {
   for (const m of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)) {
     const attrs = m[1] ?? "";
     const body = (m[2] ?? "").trim();
+    // A description for search engines: data, which no browser runs. It must be valid JSON.
+    if (attrs.trim() === 'type="application/ld+json"') {
+      JSON.parse(body);
+      continue;
+    }
     if (!/\bsrc\s*=/.test(attrs) || body.length > 0) fail("inline <script> found in index.html");
   }
   if (/\son[a-z]+\s*=/i.test(html)) fail("inline event handler found in index.html");
   if (/<style\b/i.test(html)) fail("inline <style> found in index.html");
-  for (const m of html.matchAll(/\b(?:src|href)\s*=\s*"([^"]*)"/gi)) {
+  for (const m of html.replace(CANONICAL, "").matchAll(/\b(?:src|href)\s*=\s*"([^"]*)"/gi)) {
     const url = m[1] ?? "";
     if (/^(?:[a-z]+:)?\/\//i.test(url)) fail(`external URL in index.html: ${url}`);
     if (url.startsWith("/")) fail(`absolute path in index.html (breaks any other base): ${url}`);
@@ -201,10 +220,9 @@ export async function build(opts: BuildOptions = {}): Promise<BuildResult> {
   auditHtml(html);
   await writeFile(htmlPath, html);
 
-  // 5. Service worker, versioned by the content hash of everything it caches: not move.html,
-  //    which copies the data of the old address and takes the network anyway.
+  // 5. Service worker, versioned by the content hash of everything it caches.
   const files = (await listFiles(outdir)).filter(
-    (f) => f !== "sw.js" && f !== "move.html" && !f.startsWith(`${LAZY_DIR}/`),
+    (f) => !NOT_PRECACHED.has(f) && !f.startsWith(`${LAZY_DIR}/`),
   );
   const hash = createHash("sha256");
   for (const f of files) {

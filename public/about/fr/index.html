@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Veil : appels, messages et fichiers chiffrés, par un lien</title>
+<meta name="description" content="Comment marche un salon Veil, ce que contient son lien, qui voit quoi, pourquoi certains réseaux bloquent la connexion, et ce que le chiffrement couvre ou non.">
+<link rel="canonical" href="https://veil.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="en" href="https://veil.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://veil.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://veil.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Veil">
+<meta property="og:title" content="Veil : appels, messages et fichiers chiffrés, par un lien">
+<meta property="og:description" content="Comment marche un salon Veil, ce que contient son lien, qui voit quoi, pourquoi certains réseaux bloquent la connexion, et ce que le chiffrement couvre ou non.">
+<meta property="og:url" content="https://veil.maxgfr.fr/about/fr/">
+<meta property="og:image" content="https://veil.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="fr_FR">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Veil","url":"https://veil.maxgfr.fr/","description":"Comment marche un salon Veil, ce que contient son lien, qui voit quoi, pourquoi certains réseaux bloquent la connexion, et ce que le chiffrement couvre ou non.","image":"https://veil.maxgfr.fr/og.png","applicationCategory":"CommunicationApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/veil","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../../icons/icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#127a72;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#127a72 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../../icons/icon.svg" alt="" width="40" height="40"><a class="name" href="../../">Veil</a><a class="lang" hreflang="en" lang="en" href="../">In English</a></header>
+<main>
+<h1>Un salon privé qui n&#x27;existe que pendant que vous y êtes</h1>
+<p>Ouvrez un salon, envoyez son lien à quelqu&#x27;un, parlez. Veil fait passer l&#x27;appel, les messages et les fichiers d&#x27;un navigateur à l&#x27;autre. Il n&#x27;y a pas de compte, ni de serveur Veil par lequel transite la conversation.</p>
+<p>Quand tout le monde est parti, les messages ont disparu : ils n&#x27;étaient que dans la mémoire des onglets ouverts.</p>
+<p><a class="open" href="../../">Ouvrir Veil</a></p>
+<h2>Ce que permet un salon</h2>
+<ul>
+<li>Des appels audio et vidéo, avec partage d&#x27;écran.</li>
+<li>Une discussion écrite, traduite si vous le voulez par le navigateur lui-même, là où Chrome le propose.</li>
+<li>Des fichiers sans limite de taille fixée par Veil, envoyés de disque à disque et repris après une coupure. Un salon réservé aux fichiers ne demande jamais la caméra.</li>
+<li>Une réunion prévue pour plus tard, avec un fichier d&#x27;agenda à envoyer.</li>
+<li>Un enregistrement de l&#x27;appel, écrit sur votre propre appareil.</li>
+</ul>
+<h2>Le lien est la clé</h2>
+<p>La fin du lien, après le signe #, contient le secret du salon. Un navigateur n&#x27;envoie jamais cette partie à un site : l&#x27;hébergeur de la page ne la reçoit donc pas. Toute personne qui a le lien peut entrer ; donnez-le comme vous confieriez une clé.</p>
+<p>Vous pouvez ajouter une phrase secrète et la transmettre par un autre moyen. Dans le salon, comparer quatre emojis de vive voix avec quelqu&#x27;un vous assure que personne ne s&#x27;est glissé entre vous.</p>
+<h2>Comment deux navigateurs se trouvent</h2>
+<p>Ils déposent des messages scellés sur des relais publics, qui voient votre adresse IP et un contenu chiffré, sans pouvoir le lire. Ensuite, les appareils se relient directement. Si vous préférez, échangez des codes à la main, sans aucun relais.</p>
+<h2>Les limites</h2>
+<ul>
+<li>Une connexion directe veut dire que les personnes du salon peuvent voir votre adresse IP.</li>
+<li>Certains réseaux d&#x27;entreprise et opérateurs mobiles bloquent les connexions directes. Veil vous le dit, et vous pouvez alors ajouter votre propre serveur TURN dans les réglages.</li>
+<li>Il faut être en ligne en même temps. Rien n&#x27;attend une personne absente.</li>
+<li>Dans un grand appel, la vidéo va aux dernières personnes qui ont parlé quand une connexion est trop lente pour toutes.</li>
+<li>Certains navigateurs ne peuvent pas ajouter la couche de Veil au son et à l&#x27;image. Les médias ont alors le chiffrement habituel de WebRTC, et un badge indique dans quel cas vous êtes.</li>
+<li>Le chiffrement combine des algorithmes post-quantiques et classiques, mais le code post-quantique n&#x27;a pas été audité par un tiers.</li>
+<li>Le lien reste dans l&#x27;historique du navigateur. Prenez une phrase secrète ou une fenêtre privée quand cela compte.</li>
+</ul>
+<h2>Questions</h2>
+<h3>Que faut-il pour s&#x27;en servir ?</h3>
+<p>Un Chrome, un Firefox ou un Safari récent, et au moins iOS 17. Si le lien s&#x27;ouvre dans une autre application, ouvrez-le dans votre navigateur. L&#x27;interface est en anglais.</p>
+<h3>Y a-t-il un nombre maximal de personnes ?</h3>
+<p>Veil n&#x27;en fixe pas. En pratique, c&#x27;est le débit d&#x27;envoi de chacun qui décide du nombre de vidéos possible.</p>
+<h3>Où vont les fichiers que je reçois ?</h3>
+<p>À l&#x27;endroit que vous choisissez, ou dans l&#x27;espace privé du navigateur jusqu&#x27;à ce que vous les enregistriez.</p>
+<h3>Peut-on envoyer un fichier depuis un terminal ?</h3>
+<p>Oui. La commande veil, pour macOS et Linux, ouvre les mêmes salons et marche avec quelqu&#x27;un qui utilise la page web.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/veil">Code source sur GitHub</a>. Fait par <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Autres apps : <a href="https://hush.maxgfr.fr/">hush</a>, <a href="https://sealbin.maxgfr.fr/">sealbin</a>, <a href="https://ephemeral.maxgfr.fr/">Ephemeral</a>, <a href="https://pqbox.maxgfr.fr/">pqbox</a>.</p>
+</footer>
+</body>
+</html>

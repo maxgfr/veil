@@ -67,8 +67,10 @@ sw.addEventListener("fetch", (e) => {
   const req = e.request;
   const url = new URL(req.url);
   if (req.method !== "GET" || url.origin !== sw.location.origin) return;
-  // The page that copies the data of the old address is a page of its own, not the app's.
-  if (url.pathname.endsWith("/move.html")) return;
+  // Not part of the app, so the network answers: the page that copies the data of the old address,
+  // the about pages, and what search engines and link previews read.
+  if (/\/(?:move\.html|about(?:\/.*)?|robots\.txt|sitemap\.xml|og\.png)$/.test(url.pathname))
+    return;
   e.respondWith(
     (async () => {
       const cache = await caches.open(CACHE);

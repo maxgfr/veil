@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>About Veil, private calls and file transfer by a link</title>
+<meta name="description" content="How a Veil room works, what the link contains, who can see what, why some networks block a connection, and what the encryption does and does not cover.">
+<link rel="canonical" href="https://veil.maxgfr.fr/about/">
+<link rel="alternate" hreflang="en" href="https://veil.maxgfr.fr/about/">
+<link rel="alternate" hreflang="fr" href="https://veil.maxgfr.fr/about/fr/">
+<link rel="alternate" hreflang="x-default" href="https://veil.maxgfr.fr/about/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Veil">
+<meta property="og:title" content="About Veil, private calls and file transfer by a link">
+<meta property="og:description" content="How a Veil room works, what the link contains, who can see what, why some networks block a connection, and what the encryption does and does not cover.">
+<meta property="og:url" content="https://veil.maxgfr.fr/about/">
+<meta property="og:image" content="https://veil.maxgfr.fr/og.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:locale" content="en_US">
+<meta name="twitter:card" content="summary_large_image">
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"WebApplication","name":"Veil","url":"https://veil.maxgfr.fr/","description":"How a Veil room works, what the link contains, who can see what, why some networks block a connection, and what the encryption does and does not cover.","image":"https://veil.maxgfr.fr/og.png","applicationCategory":"CommunicationApplication","operatingSystem":"Any","inLanguage":["en"],"isAccessibleForFree":true,"offers":{"@type":"Offer","price":"0","priceCurrency":"EUR"},"sameAs":"https://github.com/maxgfr/veil","author":{"@type":"Person","name":"Maxime Golfier","url":"https://maxgfr.fr/"}}</script>
+<link rel="icon" href="../icons/icon.svg">
+<style>
+:root{color-scheme:light dark;--accent:#127a72;--bg:#fff;--fg:#17181c;--soft:#5a5d66;--line:#e3e4e8}
+@media (prefers-color-scheme:dark){:root{--accent:color-mix(in oklab,#127a72 45%,#fff);--bg:#121317;--fg:#eceded;--soft:#a5a8b1;--line:#2b2d34}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:1.0625rem/1.6 system-ui,sans-serif}
+main,header,footer{max-width:42rem;margin:0 auto;padding:0 1.25rem}header{display:flex;align-items:center;gap:.75rem;padding-top:2rem}
+header img{width:2.5rem;height:2.5rem;border-radius:.5rem}header a.name{color:inherit;font-weight:600;text-decoration:none}header a.lang{margin-left:auto}
+h1{font-size:clamp(1.75rem,1.3rem + 2vw,2.5rem);line-height:1.15;letter-spacing:-.02em;margin:2.5rem 0 1rem;text-wrap:balance}
+h2{font-size:1.25rem;line-height:1.3;margin:2.5rem 0 .5rem}h3{font-size:1.0625rem;margin:1.25rem 0 .25rem}p{margin:.5rem 0;text-wrap:pretty}ul{padding-left:1.25rem}li{margin:.25rem 0}
+a{color:var(--accent);text-underline-offset:.2em}a:focus-visible{outline:3px solid var(--accent);outline-offset:3px;border-radius:.25rem}
+a.open{display:inline-block;margin:1.25rem 0;padding:.75rem 1.25rem;border-radius:.625rem;background:var(--accent);color:var(--bg);font-weight:600;text-decoration:none}
+footer{margin-top:3rem;padding-top:1.25rem;padding-bottom:3rem;border-top:1px solid var(--line);color:var(--soft)}
+</style>
+</head>
+<body>
+<header><img src="../icons/icon.svg" alt="" width="40" height="40"><a class="name" href="../">Veil</a><a class="lang" hreflang="fr" lang="fr" href="fr/">En français</a></header>
+<main>
+<h1>A private room that exists while you are in it</h1>
+<p>Open a room, send its link to someone, and talk. Veil carries the call, the messages and the files from one browser to the other. There is no account, and no Veil server through which your conversation passes.</p>
+<p>When everybody leaves, the messages are gone. They were only in the memory of the open tabs.</p>
+<p><a class="open" href="../">Open Veil</a></p>
+<h2>What a room can do</h2>
+<ul>
+<li>Audio and video calls, with screen sharing.</li>
+<li>Text chat, with an optional translation by the browser itself where Chrome offers it.</li>
+<li>Files with no size limit set by Veil, sent from disk to disk and resumed after a cut. A room made for files only never asks for the camera.</li>
+<li>A meeting planned for later, with a calendar file to send.</li>
+<li>A recording of the call, written on your own device.</li>
+</ul>
+<h2>The link is the key</h2>
+<p>The end of the link, after the # sign, holds the secret of the room. A browser never sends that part to a website, so the host of the page does not receive it. Whoever has the link can come in, so send it as you would hand over a key.</p>
+<p>You can add a passphrase and give it by another channel. Inside the room, comparing four emojis out loud with someone tells you that nobody is sitting between you.</p>
+<h2>How two browsers find each other</h2>
+<p>They leave sealed notes on public relays, which see your IP address and an encrypted message, not its content. After that the devices connect directly. If you prefer, exchange codes by hand and use no relay at all.</p>
+<h2>Limits</h2>
+<ul>
+<li>A direct connection means that the people in the room can see your IP address.</li>
+<li>Some company networks and mobile carriers block direct connections. Veil tells you, and you can then add your own TURN server in the settings.</li>
+<li>Both sides have to be online at the same time. Nothing waits for someone who is absent.</li>
+<li>In a large call, video goes to the most recent speakers when a connection is too slow for all.</li>
+<li>Some browsers cannot add Veil&#x27;s own layer to audio and video. The media then has the usual encryption of WebRTC, and a badge shows which case you are in.</li>
+<li>The encryption combines post-quantum and classical algorithms, but the post-quantum code has not been audited independently.</li>
+<li>The link stays in your browser history. Use a passphrase or a private window when that matters.</li>
+</ul>
+<h2>Questions</h2>
+<h3>What do I need?</h3>
+<p>A recent Chrome, Firefox or Safari, or iOS 17 at least. If the link opens inside another app, open it in your browser. The interface is in English.</p>
+<h3>Is there a limit on the number of people?</h3>
+<p>Veil sets none. In practice the upload speed of each person decides how many videos it can send.</p>
+<h3>Where do the files I receive go?</h3>
+<p>To the place you choose, or to the private storage of the browser until you save them.</p>
+<h3>Can I send a file from a terminal?</h3>
+<p>Yes. The veil command, for macOS and Linux, opens the same rooms and works with someone who uses the web page.</p>
+</main>
+<footer>
+<p><a href="https://github.com/maxgfr/veil">Source code on GitHub</a>. Made by <a href="https://maxgfr.fr/">Maxime Golfier</a>.</p>
+<p>Other apps: <a href="https://hush.maxgfr.fr/">hush</a>, <a href="https://sealbin.maxgfr.fr/">sealbin</a>, <a href="https://ephemeral.maxgfr.fr/">Ephemeral</a>, <a href="https://pqbox.maxgfr.fr/">pqbox</a>.</p>
+</footer>
+</body>
+</html>

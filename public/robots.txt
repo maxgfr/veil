@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://veil.maxgfr.fr/sitemap.xml

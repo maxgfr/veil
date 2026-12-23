@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
-import { auditHtml, type BuildResult, build, CSP, LAZY_DIR } from "./build";
+import { auditHtml, type BuildResult, build, CSP, LAZY_DIR, SITE_FILES } from "./build";
 import { BUDGET_GZIP, initialScripts } from "./check-size";
 
 let out: BuildResult;
@@ -49,7 +49,9 @@ describe("build output", () => {
   test("no inline script, handler or style; every reference is relative and exists", () => {
     const html = read("index.html");
     expect(() => auditHtml(html)).not.toThrow();
-    const refs = [...html.matchAll(/\b(?:src|href)="([^"]+)"/g)].map((m) => m[1] as string);
+    const refs = [...html.matchAll(/\b(?:src|href)="([^"]+)"/g)]
+      .map((m) => m[1] as string)
+      .filter((r) => r !== "https://veil.maxgfr.fr/");
     expect(refs.length).toBeGreaterThan(3);
     for (const r of refs) {
       expect(r.startsWith("./")).toBe(true);
@@ -89,6 +91,17 @@ describe("build output", () => {
   test("the page that copies the data of the old address is published, never precached", () => {
     expect(existsSync(join(dir, "move.html"))).toBe(true);
     expect(out.files).not.toContain("move.html");
+  });
+
+  test("the page describes itself once, and what search engines read is never cached", () => {
+    const html = read("index.html");
+    for (const tag of [/<title>/g, /name="description"/g, /rel="canonical"/g, /"og:title"/g])
+      expect(html.match(tag)).toHaveLength(1);
+    const sw = read("sw.js");
+    for (const f of SITE_FILES) {
+      expect(existsSync(join(dir, f))).toBe(true);
+      expect(sw).not.toContain(`./${f}`);
+    }
   });
 
   test("no runtime code comes from a CDN", () => {
@@ -151,5 +164,10 @@ describe("html audit", () => {
     expect(() => auditHtml('<link href="//cdn.example/a.css">')).toThrow(/external URL/);
     expect(() => auditHtml('<script src="/assets/a.js"></script>')).toThrow(/absolute path/);
     expect(() => auditHtml('<script type="module" src="./a.js"></script>')).not.toThrow();
+    const canonical = (href: string) => `<link rel="canonical" href="${href}" />`;
+    expect(() => auditHtml(canonical("https://veil.maxgfr.fr/"))).not.toThrow();
+    expect(() => auditHtml(canonical("https://example.com/"))).toThrow(/external URL/);
+    expect(() => auditHtml('<script type="application/ld+json">{}</script>')).not.toThrow();
+    expect(() => auditHtml('<script type="application/ld+json">alert(1)</script>')).toThrow();
   });
 });
