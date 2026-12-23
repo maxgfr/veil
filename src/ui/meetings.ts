@@ -43,7 +43,10 @@ export function newMeetingId(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
-/** A local date ("2026-10-16") and time ("09:30") as ms since the epoch; null if invalid. */
+/**
+ * A local date ("2026-10-16") and time ("09:30") as ms since the epoch; null if invalid, or if the
+ * clocks skip that time that day.
+ */
 export function localStart(date: string, time: string): number | null {
   const d = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date);
   const t = /^(\d{2}):(\d{2})(?::\d{2})?$/.exec(time);
@@ -57,6 +60,8 @@ export function localStart(date: string, time: string): number | null {
   const at = new Date(y, mo, day, h, min);
   // Date rolls 31 February over into March: refuse it instead.
   if (at.getFullYear() !== y || at.getMonth() !== mo || at.getDate() !== day) return null;
+  // And 02:30 to 03:30 on the night the clocks go forward.
+  if (at.getHours() !== h || at.getMinutes() !== min) return null;
   return at.getTime();
 }
 

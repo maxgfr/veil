@@ -63,7 +63,11 @@ function ScheduleForm(props: {
   const submit = async () => {
     const start = localStart(date, time);
     if (start === null) {
-      setError("Pick a date and a start time.");
+      setError(
+        date && time
+          ? "That time does not exist on that day: the clocks go forward. Pick another one."
+          : "Pick a date and a start time.",
+      );
       return;
     }
     if (start <= Date.now()) {

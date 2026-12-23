@@ -155,6 +155,13 @@ describe("local times across a DST change", () => {
     expect(prop(ics, "DTEND")).toBe("20261025T013000Z");
   });
 
+  test("a time the clocks skip is refused, not moved an hour later", () => {
+    // Europe/Paris goes from 02:00 to 03:00 on 2027-03-28.
+    expect(localStart("2027-03-28", "02:30")).toBeNull();
+    expect(localStart("2027-03-28", "01:59")).toBe(Date.UTC(2027, 2, 28, 0, 59));
+    expect(localStart("2027-03-28", "03:00")).toBe(Date.UTC(2027, 2, 28, 1, 0));
+  });
+
   test("dates that do not exist are refused", () => {
     expect(localStart("2026-02-31", "10:00")).toBeNull();
     expect(localStart("2026-10-24", "25:00")).toBeNull();
