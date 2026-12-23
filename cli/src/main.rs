@@ -14,7 +14,7 @@ use clap::{Args, Parser, Subcommand};
 use files::{IncomingFile, OutgoingFile, ReceiveUpdate, SenderUpdate};
 use peer::Frame;
 use room::{RoomEvent, RoomHandle, RoomOptions};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -452,8 +452,8 @@ async fn chat(link: Option<String>, net: NetArgs) -> Result<()> {
     loop {
         tokio::select! {
             _ = &mut stop => break,
-            _ = flush.tick() => if !receipts.is_empty() {
-                room.send_app(json!({"type": "receipt", "ids": std::mem::take(&mut receipts)}));
+            _ = flush.tick() => for ids in std::mem::take(&mut receipts).chunks(MAX_RECEIPTS) {
+                room.send_app(json!({"type": "receipt", "ids": ids}));
             },
             line = lines.next_line() => match line {
                 Ok(Some(text)) if !text.trim().is_empty() => send_chat(&room, &text),
@@ -481,7 +481,64 @@ async fn chat(link: Option<String>, net: NetArgs) -> Result<()> {
     Ok(())
 }
 
+/// The longest text of one chat message, in UTF-16 units: browsers count them so, and refuse a longer one.
+const MAX_CHAT_UNITS: usize = 8000;
+/// The most message ids of one receipt.
+const MAX_RECEIPTS: usize = 256;
+
 fn send_chat(room: &RoomHandle, text: &str) {
-    let msg: Value = json!({"type": "chat", "id": crypto::b64u(&crypto::random::<12>()), "text": text.chars().take(8000).collect::<String>(), "ts": crypto::now_ms()});
-    room.send_app(msg);
+    let now = crypto::now_ms();
+    // One millisecond apart: the parts stay in order whichever arrives first.
+    for (part, ts) in split_chat(text, MAX_CHAT_UNITS).into_iter().zip(now..) {
+        room.send_app(json!({"type": "chat", "id": crypto::b64u(&crypto::random::<12>()), "text": part, "ts": ts}));
+    }
+}
+
+/// Cuts a text into messages of at most `max` UTF-16 units, losing nothing: after a space if there is
+/// one in the second half, else anywhere but inside a character.
+fn split_chat(text: &str, max: usize) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    loop {
+        let (mut units, mut cut, mut space) = (0, rest.len(), 0);
+        for (at, c) in rest.char_indices() {
+            if units + c.len_utf16() > max {
+                cut = if space > 0 { space } else { at };
+                break;
+            }
+            units += c.len_utf16();
+            if c == ' ' && units > max / 2 {
+                space = at + 1;
+            }
+        }
+        out.push(&rest[..cut]);
+        rest = &rest[cut..];
+        if rest.is_empty() {
+            return out;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_line_is_sent_whole_in_messages_browsers_accept() {
+        let words = "a word ".repeat(3000);
+        for text in
+            ["short".to_string(), "x".repeat(20_001), "😀".repeat(4001), format!("x{}", "😀".repeat(9000)), words]
+        {
+            let parts = split_chat(&text, MAX_CHAT_UNITS);
+            assert_eq!(parts.concat(), text);
+            assert!(parts.iter().all(|p| !p.is_empty() && p.encode_utf16().count() <= MAX_CHAT_UNITS));
+            assert_eq!(parts.len(), text.encode_utf16().count().div_ceil(MAX_CHAT_UNITS));
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_cut_after_a_word() {
+        assert_eq!(split_chat("one two three", 10), ["one two ", "three"]);
+        assert_eq!(split_chat("abcdefghijkl", 10), ["abcdefghij", "kl"]);
+    }
 }

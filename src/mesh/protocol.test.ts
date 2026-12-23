@@ -20,6 +20,21 @@ describe("captions from an older version", () => {
   });
 });
 
+describe("chat text", () => {
+  const chat = (text: string) => ({ type: "chat", id: "msg-00000001", text, ts: 1 }) as const;
+
+  test("a message of 8000 characters is taken, however many units they are", () => {
+    // What the CLI up to 1.1.7 sends for a long line of emojis.
+    for (const text of ["😀".repeat(4001), "😀".repeat(8000), "a".repeat(8000)])
+      expect(decodeApp(chat(text))).toEqual(chat(text));
+  });
+
+  test("a longer one is refused", () => {
+    for (const text of ["", "a".repeat(8001), "😀".repeat(8001), `${"😀".repeat(7999)}ab`])
+      expect(decodeApp(chat(text))).toBeNull();
+  });
+});
+
 describe("decodePresence recording", () => {
   test("absent stays absent", () => {
     const p = decodePresence(presence({}));

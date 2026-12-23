@@ -291,13 +291,23 @@ export type AppMessage =
   | { type: "file-offer"; id: string; name: string; size: number; mime: string }
   | { type: "file-cancel"; id: string };
 
+/** The longest text we send in one message, in UTF-16 units as `length` counts them. */
 export const MAX_CHAT_LENGTH = 8000;
+
+/**
+ * The CLI up to 1.1.7 counts that limit in characters, where an emoji is one and not two units: its
+ * messages are taken too. Ours keep to `length`, which every version accepts.
+ */
+const isChatText = (x: unknown): x is string =>
+  isStr(x, 2 * MAX_CHAT_LENGTH) &&
+  x.length > 0 &&
+  (x.length <= MAX_CHAT_LENGTH || [...x].length <= MAX_CHAT_LENGTH);
 
 export function decodeApp(x: unknown): AppMessage | null {
   if (!isObj(x)) return null;
   switch (x.type) {
     case "chat":
-      return isId(x.id) && isStr(x.text, MAX_CHAT_LENGTH) && x.text.length > 0 && isInt(x.ts)
+      return isId(x.id) && isChatText(x.text) && isInt(x.ts)
         ? { type: "chat", id: x.id, text: x.text, ts: x.ts }
         : null;
     case "typing":

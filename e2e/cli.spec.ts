@@ -125,6 +125,13 @@ test("the CLI and a browser chat in the same room", async ({ browser }) => {
     .toContain("[Browser] hello terminal");
   cli.write("hello browser");
   await expect(a.page.getByTestId("messages")).toContainText("hello browser", { timeout: 20_000 });
+  // Two units each in the browser: over the limit of one message, under it for who counts characters.
+  cli.write("😀".repeat(4001));
+  await expect
+    .poll(async () => (await a.page.getByTestId("messages").innerText()).match(/😀/gu)?.length, {
+      timeout: 20_000,
+    })
+    .toBe(4001);
 
   // Both ends show the same verification emojis ("verify together with Browser: 🐶 Dog  🐱 Cat  …").
   const prefix = "verify together with Browser: ";
