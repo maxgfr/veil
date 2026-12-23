@@ -3,17 +3,23 @@ export function dropped(dt: Pick<DataTransfer, "files" | "items">): {
   files: File[];
   folders: string[];
 } {
-  const folders: string[] = [];
-  for (const item of dt.items ?? []) {
-    const entry = item.kind === "file" ? item.webkitGetAsEntry?.() : null;
-    if (entry?.isDirectory) folders.push(entry.name);
-  }
-  // A folder is also listed among the files, as an entry of its name that cannot be read.
+  const files = [...dt.files];
+  const entries = [...(dt.items ?? [])]
+    .filter((item) => item.kind === "file")
+    .map((item) => item.webkitGetAsEntry?.() ?? null);
+  const folders = entries.filter((e) => e?.isDirectory).map((e) => e?.name ?? "");
+  // A folder is also listed among the files, as an entry of its name that cannot be read. Both
+  // lists are in the same order: only the place tells it from a file of the same name.
+  if (files.length === entries.length)
+    return { files: files.filter((_, i) => !entries[i]?.isDirectory), folders };
+  // A browser that leaves the folders out of the files.
+  if (files.length === entries.length - folders.length) return { files, folders };
+  // Listed otherwise: by name.
   const left = [...folders];
-  const files = [...dt.files].filter((f) => {
+  const kept = files.filter((f) => {
     const i = f.type === "" ? left.indexOf(f.name) : -1;
     if (i >= 0) left.splice(i, 1);
     return i < 0;
   });
-  return { files, folders };
+  return { files: kept, folders };
 }
