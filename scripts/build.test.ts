@@ -95,10 +95,13 @@ describe("build output", () => {
     const m = JSON.parse(read("manifest.webmanifest")) as {
       display: string;
       start_url: string;
+      id: string;
       icons: { src: string; purpose: string; sizes: string }[];
     };
     expect(m.display).toBe("standalone");
     expect(m.start_url).toBe("./");
+    // Resolved against the origin, which every maxgfr.github.io app shares: "./" would be theirs too.
+    expect(m.id).toBe("/veil/");
     expect(m.icons.some((i) => i.purpose === "maskable")).toBe(true);
     expect(m.icons.some((i) => i.sizes === "512x512")).toBe(true);
     for (const i of m.icons) expect(existsSync(join(dir, i.src))).toBe(true);
