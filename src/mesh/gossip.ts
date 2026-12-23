@@ -62,7 +62,8 @@ export class Gossip {
   async publish(
     kind: GossipKind,
     body: Uint8Array,
-    opts: { only?: string[] } = {},
+    /** `only`: these neighbors instead of all. `ttl` 1: they do not pass it on. */
+    opts: { only?: string[]; ttl?: number } = {},
   ): Promise<GossipFrame> {
     const me = this.o.identity;
     const unsigned = {
@@ -78,7 +79,7 @@ export class Gossip {
       v: PROTOCOL_VERSION,
       ...unsigned,
       idPub: toB64u(me.idPub),
-      ttl: this.ttl,
+      ttl: opts.ttl ?? this.ttl,
       sig: toB64u(sig),
     };
     this.markSeen(frameKey(frame.sig));

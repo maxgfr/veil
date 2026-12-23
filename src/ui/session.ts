@@ -124,6 +124,8 @@ export class RoomSession {
   private recorder: Recorder | null = null;
   /** Finished recordings, kept until one of their files is saved and another recording starts. */
   private readonly finished = new Map<Recorder, RecordingFiles>();
+  /** Members a direct link was asked for, to send them again a message that is not for everyone. */
+  private readonly linkedForChat = new Set<string>();
   private reannounceTimer: ReturnType<typeof setTimeout> | undefined;
   /** Our camera (or screen) and microphone as one stream, kept stable for the recorder. */
   private readonly selfStream = new MediaStream();
@@ -141,8 +143,10 @@ export class RoomSession {
     this.chat = new Chat({
       peerId: room.peerId,
       send,
+      sendTo: (id, m) => room.sendTo(id, m),
       onChange: () => this.changed(),
-      audience: () => room.members.keys(),
+      // Someone we blocked never gets our key: a message is not for them.
+      audience: () => [...room.members.keys()].filter((id) => !room.blocked.has(id)),
     });
     this.files = new Files({
       peerId: room.peerId,
@@ -234,6 +238,8 @@ export class RoomSession {
         memberLeft: (id, said) => {
           if (!session) return;
           session.files.onMemberLeft(id, said);
+          // The room dropped the requirement with the member.
+          session.linkedForChat.delete(id);
           session.chat.forget(id);
           session.verified.delete(id);
         },
@@ -272,11 +278,23 @@ export class RoomSession {
   /** Someone is new, or reachable again: what they missed meanwhile goes out once more. */
   private catchUp(peerId: string): void {
     if (this.room.blocked.has(peerId)) return;
-    void this.chat.resendTo(peerId);
+    void this.resendChat(peerId);
     this.reannounceTimer ??= setTimeout(() => {
       this.reannounceTimer = undefined;
       void this.files.reannounce();
     }, REANNOUNCE_MS);
+  }
+
+  /** Without a direct link to them, asks for one: `catchUp` runs again once it is up. */
+  private async resendChat(peerId: string): Promise<void> {
+    const done = await this.chat.resendTo(peerId);
+    if (this.left || !this.room.members.has(peerId)) return;
+    if (done) {
+      if (this.linkedForChat.delete(peerId)) this.room.require(peerId, false);
+    } else if (!this.linkedForChat.has(peerId)) {
+      this.linkedForChat.add(peerId);
+      this.room.require(peerId);
+    }
   }
 
   /** Coalesces change notifications into one render per frame. */

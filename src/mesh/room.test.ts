@@ -127,6 +127,26 @@ describe("room", () => {
     expect(b.chat).toEqual(["hello room"]);
   }, 30_000);
 
+  test("a message for one member is not passed on to the others", async () => {
+    const bus = new MemoryBus();
+    const secrets = await deriveRoomSecrets(newRoomKey());
+    const a = await node(bus, secrets, "Ada");
+    const b = await node(bus, secrets, "Bob");
+    const c = await node(bus, secrets, "Cy");
+    // Cy holds Ada's key and is linked to Bob: only Bob not passing it on keeps it from him.
+    await until(() => a.room.readyIds().includes(b.room.peerId));
+    await until(() => b.room.readyIds().includes(c.room.peerId));
+    await until(() => [b, c].every((n) => n.room.keys.hasKey(a.room.peerId, a.room.keys.keyId)));
+    const say = (id: string, text: string) => ({ type: "chat", id, text, ts: Date.now() }) as const;
+    expect(await a.room.sendTo(b.room.peerId, say("msg-00000004", "for Bob"))).toBe(true);
+    await a.room.send(say("msg-00000005", "for all"));
+    await until(() => b.chat.length === 2 && c.chat.length === 1);
+    await wait(100);
+    expect(b.chat.sort()).toEqual(["for Bob", "for all"].sort());
+    expect(c.chat).toEqual(["for all"]);
+    expect(await a.room.sendTo(HIGH, say("msg-00000006", "nobody"))).toBe(false);
+  }, 30_000);
+
   test("SAS is identical on both sides of a link", async () => {
     const bus = new MemoryBus();
     const secrets = await deriveRoomSecrets(newRoomKey());

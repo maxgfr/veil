@@ -137,6 +137,77 @@ describe("chat", () => {
     expect(sent.length).toBeLessThan(8);
   });
 
+  test("a message sent again never reaches someone who came after it", async () => {
+    const [BOB, CAROL] = ["bbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccc"];
+    let here = [BOB];
+    const room: AppMessage[] = [];
+    const alone: [string, AppMessage][] = [];
+    let linked = false;
+    const a = new Chat({
+      peerId: "aaaaaaaaaaaaaaaaaaaa",
+      send: async (m) => void room.push(m),
+      sendTo: async (id, m) => {
+        if (linked) alone.push([id, m]);
+        return linked;
+      },
+      onChange() {},
+      audience: () => here,
+    });
+    // Bob's link is down when it is said, and Carol comes in before he is back.
+    await a.sendText("between us");
+    expect(room.length).toBe(1);
+    here = [BOB, CAROL];
+    await a.resendTo(CAROL);
+    // Reached through the mesh only: it cannot go to him alone, so it waits for a link.
+    expect(await a.resendTo(BOB)).toBe(false);
+    expect(room.length).toBe(1);
+    linked = true;
+    expect(await a.resendTo(BOB)).toBe(true);
+    expect(room.length).toBe(1);
+    expect(alone).toEqual([[BOB, room[0] as AppMessage]]);
+  });
+
+  test("what was written alone is for the first to come, not for those after them", async () => {
+    const [BOB, CAROL] = ["bbbbbbbbbbbbbbbbbbbb", "cccccccccccccccccccc"];
+    let here: string[] = [];
+    const sent: string[] = [];
+    const a = new Chat({
+      peerId: "aaaaaaaaaaaaaaaaaaaa",
+      send: async () => void sent.push(...here),
+      sendTo: async (id) => {
+        sent.push(id);
+        return true;
+      },
+      onChange() {},
+      audience: () => here,
+    });
+    await a.sendText("Start without me");
+    here = [BOB];
+    await a.resendTo(BOB);
+    // Bob has not confirmed it yet when Carol comes in.
+    here = [BOB, CAROL];
+    await a.resendTo(CAROL);
+    expect(sent).toEqual([BOB]);
+  });
+
+  test("everything written alone goes out, not only the last hundred messages", async () => {
+    const here: string[] = [];
+    const got: string[] = [];
+    const a = new Chat({
+      peerId: "aaaaaaaaaaaaaaaaaaaa",
+      send: async (m) => {
+        if (here.length && m.type === "chat") got.push(m.text);
+      },
+      onChange() {},
+      audience: () => here,
+    });
+    const texts = Array.from({ length: 101 }, (_, i) => `message ${i + 1}`);
+    for (const t of texts) await a.sendText(t);
+    here.push("bbbbbbbbbbbbbbbbbbbb");
+    await a.resendTo("bbbbbbbbbbbbbbbbbbbb");
+    expect(got).toEqual(texts);
+  });
+
   test("a copy is confirmed again: the first receipt was lost", async () => {
     const sent: AppMessage[] = [];
     const b = new Chat({

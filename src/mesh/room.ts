@@ -339,6 +339,20 @@ export class Room {
     if (this.keys.needsRotation()) this.scheduleRotation(0);
   }
 
+  /**
+   * Encrypts with our sender key and hands it to one member alone, over the direct link: they do
+   * not pass it on, so members who should not see it do not. False without such a link.
+   */
+  async sendTo(peerId: string, msg: AppMessage): Promise<boolean> {
+    const peer = this.peers.get(peerId);
+    if (this.stopped || !peer?.ready || this.blocked.has(peerId)) return false;
+    await peer.drain("chat");
+    if (!peer.ready) return false;
+    const ct = await this.keys.encrypt(utf8(JSON.stringify(msg)));
+    await this.gossip.publish("data", ct, { only: [peerId], ttl: 1 });
+    return true;
+  }
+
   setNick(nick: string): void {
     this.nick = nick;
     void this.publishPresence();

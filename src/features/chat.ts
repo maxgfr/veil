@@ -13,7 +13,7 @@ export interface ChatMessage {
   mine: boolean;
   /** Members who confirmed receipt (only tracked for our own messages). */
   delivered: Set<string>;
-  /** Members in the room when we sent it; empty when nobody was there yet. */
+  /** Who it is for: the members in the room when we sent it, or the first to come if nobody was. */
   to: Set<string>;
   /** Set when the message announces a file. */
   fileId?: string;
@@ -22,6 +22,8 @@ export interface ChatMessage {
 export interface ChatDeps {
   peerId: string;
   send(msg: AppMessage): Promise<void>;
+  /** Sends to one member alone, over a direct link. False, and nothing sent, without such a link. */
+  sendTo?(peerId: string, msg: AppMessage): Promise<boolean>;
   onChange(): void;
   /** The members in the room now. */
   audience?(): Iterable<string>;
@@ -34,8 +36,7 @@ const RECEIPT_BATCH_MS = 800;
 const MAX_HISTORY = 5000;
 /** A pasted text goes out as at most this many messages; beyond, it belongs in a file. */
 export const MAX_PARTS = 10;
-/** How far back, and how often, an unconfirmed message is sent again to someone who is back. */
-const RESEND_LAST = 100;
+/** How often an unconfirmed message is sent again to the same member. */
 const RESEND_TRIES = 4;
 
 const isHighSurrogate = (c: number) => c >= 0xd800 && c <= 0xdbff;
@@ -63,13 +64,21 @@ export function newMessageId(): string {
   return toB64u(randomBytes(12));
 }
 
+const chatMessage = (m: ChatMessage): AppMessage => ({
+  type: "chat",
+  id: m.id,
+  text: m.text,
+  ts: m.ts,
+});
+
 export class Chat {
   readonly messages: ChatMessage[] = [];
   private readonly ids = new Set<string>();
   readonly typing = new Map<string, number>();
   private pendingReceipts: string[] = [];
   private receiptTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly resent = new Map<string, number>();
+  /** Times each message was sent again, per member. */
+  private readonly resent = new Map<string, Map<string, number>>();
   private lastTypingSent = 0;
   private typingOn = false;
   private readonly now: () => number;
@@ -102,25 +111,38 @@ export class Chat {
   }
 
   private transmit(m: ChatMessage): Promise<void> {
-    return this.d.send({ type: "chat", id: m.id, text: m.text, ts: m.ts });
+    return this.d.send(chatMessage(m));
   }
 
   /**
    * A member arrived, or a link to them came back: sends again what they were here for and never
-   * confirmed (the network dropped), and what we wrote before anyone was in the room. Everyone
-   * else already has it, and drops the copy by its id.
+   * confirmed (the network dropped), and what we wrote before anyone was in the room. It goes to
+   * them alone, or to the whole room when everyone in it was here for the message: someone who
+   * came later must not receive what was said before.
+   *
+   * False when a message is still due and only a direct link to them can carry it.
    */
-  async resendTo(peerId: string): Promise<void> {
-    const due = this.messages.slice(-RESEND_LAST).filter((m) => {
+  async resendTo(peerId: string): Promise<boolean> {
+    const due = this.messages.filter((m) => {
       if (!m.mine || m.fileId || m.delivered.has(peerId)) return false;
       return m.to.size > 0 ? m.to.has(peerId) : m.delivered.size === 0;
     });
+    // Written alone in the room: it is for those who came first, and for nobody after them.
+    for (const m of due)
+      if (m.to.size === 0) m.to = new Set([...(this.d.audience?.() ?? []), peerId]);
     for (const m of due) {
-      const tries = this.resent.get(m.id) ?? 0;
-      if (tries >= RESEND_TRIES) continue;
-      this.resent.set(m.id, tries + 1);
-      await this.transmit(m);
+      const tries = this.resent.get(m.id) ?? new Map<string, number>();
+      const n = tries.get(peerId) ?? 0;
+      if (n >= RESEND_TRIES || m.delivered.has(peerId)) continue;
+      if (!(await this.d.sendTo?.(peerId, chatMessage(m)))) {
+        // Read now: someone may have come in since the last message.
+        const here = [...(this.d.audience?.() ?? [])];
+        if (!here.every((id) => m.to.has(id))) return false;
+        await this.transmit(m);
+      }
+      this.resent.set(m.id, tries.set(peerId, n + 1));
     }
+    return true;
   }
 
   /** Records a local system-ish entry (e.g. a file we offered). */
