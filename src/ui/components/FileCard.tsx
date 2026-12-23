@@ -27,6 +27,8 @@ export function FileCard(props: { view: FileView; session: RoomSession }): JSX.E
     pct = inc.size ? (inc.received / inc.size) * 100 : inc.state === "done" ? 100 : 0;
     status = inc.error ?? IN_LABEL[inc.state] ?? inc.state;
     if (inc.state === "receiving" && inc.rate > 0) status += ` · ${formatBytes(inc.rate)}/s`;
+    const toCheck = inc.downloaded && !inc.saved;
+    if (toCheck) status += ". Check that the download finished.";
     if (inc.state === "offered") {
       actions = (
         <>
@@ -49,16 +51,28 @@ export function FileCard(props: { view: FileView; session: RoomSession }): JSX.E
       );
     } else if (inc.state === "done" && inc.url) {
       actions = (
-        <a
-          class="btn btn-secondary btn-sm"
-          href={inc.url}
-          download={inc.name}
-          data-testid="file-save"
-          onClick={() => session.files.markSaved(inc.id)}
-        >
-          <Icon name="download" size={16} />
-          Save
-        </a>
+        <>
+          <a
+            class="btn btn-secondary btn-sm"
+            href={inc.url}
+            download={inc.name}
+            data-testid="file-save"
+            onClick={() => session.files.markDownloaded(inc.id)}
+          >
+            <Icon name="download" size={16} />
+            Save
+          </a>
+          {toCheck && (
+            <button
+              type="button"
+              class="btn btn-ghost btn-sm"
+              data-testid="file-kept"
+              onClick={() => session.files.markSaved(inc.id)}
+            >
+              I have it
+            </button>
+          )}
+        </>
       );
     } else if (["waiting", "receiving", "paused"].includes(inc.state)) {
       actions = (

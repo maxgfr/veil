@@ -80,7 +80,9 @@ export interface Incoming extends FileMeta {
   error?: string;
   /** Declined, cancelled here or failed, but still on offer: it can be taken again. */
   again: boolean;
-  /** The user saved the finished file out of the page's temporary storage. */
+  /** A download out of the page's temporary storage was started: how it ended, the page never knows. */
+  downloaded: boolean;
+  /** The user has the finished file: they said so. */
   saved: boolean;
 }
 
@@ -97,7 +99,7 @@ export interface Outgoing extends FileMeta {
 export interface Unfinished {
   receiving: string[];
   sending: string[];
-  /** Received and verified, but still only in the page's temporary storage. */
+  /** Received and verified, but perhaps only in the page's temporary storage. */
   unsaved: string[];
 }
 
@@ -181,6 +183,7 @@ function incomingFrom(meta: FileMeta, from: string): IncomingInternal {
       url: null,
       sinkKind: null,
       again: false,
+      downloaded: false,
       saved: false,
     },
     sink: null,
@@ -457,7 +460,15 @@ export class Files {
     await this.fail(inc, "cancelled", "Cancelled", !inc.away);
   }
 
-  /** The finished file was saved: it no longer depends on this page. */
+  /** A download was started. It can still be cancelled or fail, so the file stays unsaved until `markSaved`. */
+  markDownloaded(id: string): void {
+    const inc = this.incoming.get(id);
+    if (!inc) return;
+    inc.pub.downloaded = true;
+    this.d.onChange();
+  }
+
+  /** The user has the finished file: it no longer depends on this page. */
   markSaved(id: string): void {
     const inc = this.incoming.get(id);
     if (!inc || inc.pub.saved) return;

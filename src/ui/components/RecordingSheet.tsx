@@ -22,6 +22,9 @@ function fileName(started: number, part: RecordingPart): string {
 export function RecordingSheet(props: {
   files: RecordingFiles | null;
   onClose: () => void;
+  /** A download was started. */
+  onDownload: (files: RecordingFiles) => void;
+  /** The user says that they have the file. */
   onSaved: (files: RecordingFiles) => void;
   /** Set when the recording was stopped to leave the room. */
   onLeave?: (() => void) | undefined;
@@ -51,7 +54,7 @@ export function RecordingSheet(props: {
                       href={url}
                       download={name}
                       data-testid={`recording-${part}`}
-                      onClick={() => props.onSaved(f)}
+                      onClick={() => props.onDownload(f)}
                     >
                       <Icon name="download" size={16} />
                       Save
@@ -61,6 +64,22 @@ export function RecordingSheet(props: {
               );
             })}
           </ul>
+          {f.downloaded && !f.saved && (
+            <div class="stack-sm">
+              <p class="note" role="status">
+                Your browser does not tell this page how a download ended. Check that the file is in
+                your downloads: until then, the recording stays here.
+              </p>
+              <button
+                type="button"
+                class="btn btn-secondary"
+                onClick={() => props.onSaved(f)}
+                data-testid="recording-kept"
+              >
+                <Icon name="check" size={16} />I have the file
+              </button>
+            </div>
+          )}
           {props.onLeave && (
             <button
               type="button"

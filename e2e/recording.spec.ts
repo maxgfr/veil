@@ -88,6 +88,7 @@ test("a new recording releases the previous one's files, and the new files still
   expect(first).toMatch(/^blob:/);
   expect(await revoked()).not.toContain(first);
   await download(a.page, "recording-video");
+  await a.page.getByTestId("recording-kept").click();
   await a.page.keyboard.press("Escape");
   await expect(a.page.getByTestId("recording-sheet")).toBeHidden();
 
@@ -131,10 +132,51 @@ test("a recording closed by mistake is still there, even after another one", asy
   await a.page.getByTestId("recording-unsaved").getByRole("button").click();
   await expect(a.page.getByTestId("recording-video")).toHaveAttribute("href", first ?? "");
   expect((await download(a.page, "recording-video")).length).toBeGreaterThan(0);
+  await a.page.getByTestId("recording-kept").click();
   await a.page.keyboard.press("Escape");
   // The second one is not saved either: leaving offers it instead of dropping it.
   await a.page.getByTestId("leave").click();
   await expect(a.page.getByTestId("recording-sheet")).toBeVisible();
+  await a.page.getByTestId("recording-leave").click();
+  await expect(a.page.getByTestId("new-room")).toBeVisible();
+  expect(a.errors).toEqual([]);
+  await a.ctx.close();
+});
+
+test("leaving offers every recording not saved, and one whose download may have been cancelled", async ({
+  browser,
+}) => {
+  const a = await member(browser);
+  await a.ctx.addInitScript(noSavePicker);
+  await createRoom(a, "Ada");
+  await closeSheets(a.page);
+  await a.page.getByTestId("toggle-mic").click();
+  const video = a.page.getByTestId("recording-video");
+  const urls: (string | null)[] = [];
+  for (let i = 0; i < 2; i++) {
+    await a.page.getByTestId("toggle-record").click();
+    await a.page.waitForTimeout(1500);
+    await a.page.getByTestId("toggle-record").click();
+    await expect(a.page.getByTestId("recording-sheet")).toBeVisible();
+    urls.push(await video.getAttribute("href"));
+    await a.page.keyboard.press("Escape");
+    await expect(a.page.getByTestId("recording-sheet")).toBeHidden();
+  }
+
+  await a.page.getByTestId("leave").click();
+  await expect(video).toHaveAttribute("href", urls[0] ?? "");
+  const cancelled = a.page.waitForEvent("download");
+  await video.click();
+  await (await cancelled).cancel();
+  // The page cannot know: it asks, and the recording is still there after all.
+  await expect(a.page.getByTestId("recording-kept")).toBeVisible();
+  await a.page.keyboard.press("Escape");
+  await expect(a.page.getByTestId("recording-unsaved")).toBeVisible();
+
+  await a.page.getByTestId("leave").click();
+  await expect(video).toHaveAttribute("href", urls[0] ?? "");
+  await a.page.getByTestId("recording-leave").click();
+  await expect(video).toHaveAttribute("href", urls[1] ?? "");
   await a.page.getByTestId("recording-leave").click();
   await expect(a.page.getByTestId("new-room")).toBeVisible();
   expect(a.errors).toEqual([]);

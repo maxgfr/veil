@@ -75,7 +75,7 @@ export function Room(props: {
   const recorders = members.filter((m) => m.media.recording).map((m) => m.nick);
   const hint = s.connectivityHint;
   const unfinished = s.unfinished();
-  const unsavedRecording = recordingFiles ? null : s.unsavedRecording();
+  const unsavedRecording = recordingFiles ? null : s.unsavedRecordings()[0];
   const transferring = unfinished.receiving.length + unfinished.sending.length > 0;
 
   const toggleRecording = async () => {
@@ -95,15 +95,22 @@ export function Room(props: {
     else then();
   };
 
-  // Leaving while recording stops it first; files not saved are offered before going.
-  const leave = async (then: () => void = props.onLeave) => {
-    const done = s.recording.value !== "idle" ? await s.stopRecording() : s.unsavedRecording();
+  // Leaving while recording stops it first. Every recording not saved is offered before going, one
+  // after the other: `offered` holds those the user has already seen and chosen to leave.
+  const leave = async (
+    then: () => void = props.onLeave,
+    offered: readonly RecordingFiles[] = [],
+  ) => {
+    const last = s.recording.value !== "idle" ? await s.stopRecording() : null;
+    // One that could not be written is shown too: leaving is no reason not to say it.
+    const failed = last && !last.video && !last.audio ? last : undefined;
+    const done = failed ?? s.unsavedRecordings().find((f) => !offered.includes(f));
     if (done) {
       showRecording(done);
       setLeaveAfterRecording(() => () => {
         setRecordingFiles(null);
         setLeaveAfterRecording(null);
-        leaveFiles(then);
+        void leave(then, [...offered, done]);
       });
       return;
     }
@@ -316,13 +323,17 @@ export function Room(props: {
       ) : unsavedRecording ? (
         <div class="banner banner-warn" role="status" data-testid="recording-unsaved">
           <Icon name="record" size={18} />
-          <span>A recording is not saved yet: it is lost when you leave the room.</span>
+          <span>
+            {unsavedRecording.downloaded
+              ? "Check that your recording was saved: it is lost here when you leave the room."
+              : "A recording is not saved yet: it is lost when you leave the room."}
+          </span>
           <button
             type="button"
             class="btn btn-ghost btn-sm"
             onClick={() => showRecording(unsavedRecording)}
           >
-            Save it
+            {unsavedRecording.downloaded ? "Check it" : "Save it"}
           </button>
         </div>
       ) : (
@@ -429,6 +440,7 @@ export function Room(props: {
           setRecordingFiles(null);
           setLeaveAfterRecording(null);
         }}
+        onDownload={(f) => s.markRecordingDownloaded(f)}
         onSaved={(f) => s.markRecordingSaved(f)}
         onLeave={leaveAfterRecording ?? undefined}
       />

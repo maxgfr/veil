@@ -310,6 +310,11 @@ test("a declined file can still be taken, and leaving before saving it asks firs
   const download = b.page.waitForEvent("download");
   await panel.getByTestId("file-save").click();
   expect(readFileSync(await (await download).path())).toEqual(data);
+  // The page cannot tell a finished download from a cancelled one: it asks until told.
+  await b.page.getByTestId("leave").click();
+  await expect(b.page.getByTestId("leave-sheet")).toContainText("contract.txt");
+  await b.page.getByTestId("leave-stay").click();
+  await panel.getByTestId("file-kept").click();
   await b.page.getByTestId("leave").click();
   await expect(b.page.getByTestId("new-room")).toBeVisible();
   expect(b.errors).toEqual([]);

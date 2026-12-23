@@ -328,6 +328,9 @@ describe("files", () => {
     await until(() => b.incoming.get(out.id)?.pub.state === "done");
     await until(() => a.unfinished().sending.length === 0);
     expect(b.unfinished()).toEqual({ receiving: [], sending: [], unsaved: ["report.pdf"] });
+    // The browser never says how a download ended: cancelled, the file is still only here.
+    b.markDownloaded(out.id);
+    expect(b.unfinished().unsaved).toEqual(["report.pdf"]);
     b.markSaved(out.id);
     expect(b.unfinished().unsaved).toEqual([]);
   });

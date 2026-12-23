@@ -66,7 +66,9 @@ export type RecordingState = "idle" | "recording" | "stopping";
 /** The files of a finished recording, with when it started (for their names). */
 export interface RecordingFiles extends RecordingUrls {
   started: number;
-  /** One of its files was saved, or there is none to save. */
+  /** A download of one of its files was started: how it ended, the page never knows. */
+  downloaded: boolean;
+  /** The user has one of its files (they said so), or there is none to save. */
   saved: boolean;
 }
 
@@ -122,7 +124,7 @@ export class RoomSession {
   private everConnected = false;
   private left = false;
   private recorder: Recorder | null = null;
-  /** Finished recordings, kept until one of their files is saved and another recording starts. */
+  /** Finished recordings, kept until the user has one of their files and another recording starts. */
   private readonly finished = new Map<Recorder, RecordingFiles>();
   /** Members a direct link was asked for, to send them again a message that is not for everyone. */
   private readonly linkedForChat = new Set<string>();
@@ -664,7 +666,12 @@ export class RoomSession {
     const urls = await recorder.stop();
     let files = this.finished.get(recorder);
     if (!files) {
-      files = { ...urls, started: recorder.started, saved: !urls.video && !urls.audio };
+      files = {
+        ...urls,
+        started: recorder.started,
+        downloaded: false,
+        saved: !urls.video && !urls.audio,
+      };
       this.finished.set(recorder, files);
     }
     this.recording.value = "idle";
@@ -672,10 +679,14 @@ export class RoomSession {
     return files;
   }
 
-  /** A finished recording none of whose files was saved yet. */
-  unsavedRecording(): RecordingFiles | null {
-    for (const f of this.finished.values()) if (!f.saved) return f;
-    return null;
+  /** The finished recordings the user may have no file of, oldest first. */
+  unsavedRecordings(): RecordingFiles[] {
+    return [...this.finished.values()].filter((f) => !f.saved);
+  }
+
+  markRecordingDownloaded(files: RecordingFiles): void {
+    files.downloaded = true;
+    this.changed();
   }
 
   markRecordingSaved(files: RecordingFiles): void {
@@ -687,7 +698,7 @@ export class RoomSession {
   unfinished(): Unfinished & { recording: boolean } {
     return {
       ...this.files.unfinished(),
-      recording: this.recording.value !== "idle" || this.unsavedRecording() !== null,
+      recording: this.recording.value !== "idle" || this.unsavedRecordings().length > 0,
     };
   }
 
