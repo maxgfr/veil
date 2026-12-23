@@ -152,13 +152,39 @@ export interface MeetingStore {
   refresh(): Promise<void>;
 }
 
+/** How long a change waits for another tab that holds the lock and does not finish. */
+const LOCK_WAIT_MS = 3000;
+/** Times a change starts over because another tab stored one meanwhile. */
+const WRITE_TRIES = 10;
+
+/** Runs `task` while no other tab of this origin runs one: right away without Web Locks. */
+async function oneTabAtATime<T>(task: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks as LockManager | undefined;
+  const ran: Promise<T>[] = [];
+  try {
+    await locks?.request("veil-meetings", { signal: AbortSignal.timeout(LOCK_WAIT_MS) }, () => {
+      const run = task();
+      ran.push(run);
+      return run.then(
+        () => {},
+        () => {},
+      );
+    });
+  } catch {
+    // Not given in time, or refused: `write` still sees a change made by another tab.
+  }
+  return ran[0] ?? task();
+}
+
 /**
  * The meetings over one storage. Every change is a read-modify-write against
  * storage, never a write of this tab's copy: another tab may have scheduled or
- * removed a meeting since, and its room key must not be lost. Without storage
+ * removed a meeting since, and its room key must not be lost. A change made by
+ * another tab between the read and the write starts it over. Without storage
  * (private mode, blocked) or a sealing key, the list lives in memory: it is
  * never written in clear. A stored list that cannot be opened or parsed is never
- * written over: changes then live in memory too.
+ * written over: changes then live in memory too, and go in with the next write
+ * that succeeds.
  */
 export function meetingStore(
   storage: MeetingStorage | null,
@@ -171,10 +197,20 @@ export function meetingStore(
   // One change at a time, in order: each reads what the previous one stored.
   let queue: Promise<unknown> = Promise.resolve();
   const serial = <T>(task: () => Promise<T>): Promise<T> => {
-    const run = queue.then(task);
+    const run = queue.then(() => oneTabAtATime(task));
     queue = run.catch(() => {});
     return run;
   };
+  /** The stored text `read` last saw. */
+  let seen: string | null = null;
+  // This tab's changes that storage does not have yet.
+  const added = new Map<string, Meeting>();
+  const removed = new Set<string>();
+  /** `list` with those changes. */
+  const withPending = (list: Meeting[]): Meeting[] =>
+    [...list.filter((m) => !added.has(m.id) && !removed.has(m.id)), ...added.values()].sort(
+      (a, b) => a.start - b.start,
+    );
 
   /**
    * The stored list; null when storage refused it, or a stored list does not
@@ -184,6 +220,7 @@ export function meetingStore(
     if (!storage) return null;
     try {
       const sealed = storage.getItem(KEY);
+      seen = sealed;
       let opened: string | null = null;
       const stored =
         sealed === null
@@ -200,7 +237,10 @@ export function meetingStore(
       if (sealed !== null && opened !== null && sealer.needsMigration?.(sealed)) {
         try {
           const upgraded = await sealer.seal(opened);
-          if (storage.getItem(KEY) === sealed) storage.setItem(KEY, upgraded);
+          if (storage.getItem(KEY) === sealed) {
+            storage.setItem(KEY, upgraded);
+            seen = upgraded;
+          }
         } catch {
           /* retain the authenticated historical record */
         }
@@ -226,44 +266,52 @@ export function meetingStore(
     }
   };
 
-  /** Stores the list sealed, then removes the earlier copies it now holds (`merged`). */
-  const write = async (list: Meeting[], merged: string[] = []): Promise<void> => {
+  /**
+   * Stores the list sealed, then removes the earlier copies it now holds (`merged`). False, and
+   * nothing written, when the stored list is no longer the one `read` saw.
+   */
+  const write = async (list: Meeting[], merged: string[] = []): Promise<boolean> => {
     if (!storage) throw new Error("no storage");
-    storage.setItem(KEY, await sealer.seal(JSON.stringify(list)));
+    const text = await sealer.seal(JSON.stringify(list));
+    if (storage.getItem(KEY) !== seen) return false;
+    storage.setItem(KEY, text);
+    seen = text;
     for (const k of merged) storage.removeItem(k);
+    return true;
   };
 
-  /** Applies `change` to the stored list; `null` from it means refused. */
-  const update = (change: (current: Meeting[]) => Meeting[] | null): Promise<boolean> =>
-    serial(async () => {
+  /** Stores this tab's pending changes over the stored list, or keeps them in memory. */
+  const store = async (): Promise<void> => {
+    for (let i = 0; i < WRITE_TRIES; i++) {
       const stored = await read();
-      const current = stored ?? meetings.value;
-      const next = change(current);
-      meetings.value = next ?? current;
-      if (!next) return false;
-      if (!storage) return true;
+      meetings.value = withPending(stored ?? meetings.value);
+      if (!storage) return;
       if (!stored) {
         // The stored list could not be read (storage blocked, no key for now, or damaged): writing
         // this tab's copy would replace every meeting in it. Keep the change in memory instead.
         console.warn("meetings not saved on this device: the stored list cannot be read");
         saved.value = false;
-        return true;
+        return;
       }
       try {
-        await write(next);
+        if (!(await write(meetings.value))) continue;
+        added.clear();
+        removed.clear();
         saved.value = true;
+        return;
       } catch (err) {
         // Storage full or blocked, or no sealing key: keep the in-memory list, and say it won't last.
         console.warn("meetings not saved on this device", err);
-        saved.value = false;
+        break;
       }
-      return true;
-    });
+    }
+    saved.value = false;
+  };
 
   const refresh = () =>
     serial(async () => {
       const stored = await read();
-      if (stored) meetings.value = stored;
+      if (stored) meetings.value = withPending(stored);
     });
   void refresh();
 
@@ -272,14 +320,20 @@ export function meetingStore(
     saved,
     unreadable,
     add: (m) =>
-      update((cur) =>
-        cur.length >= MAX_MEETINGS
-          ? null
-          : [...cur.filter((x) => x.id !== m.id), m].sort((a, b) => a.start - b.start),
-      ),
-    remove: async (id) => {
-      await update((cur) => cur.filter((m) => m.id !== id));
-    },
+      serial(async () => {
+        meetings.value = withPending((await read()) ?? meetings.value);
+        if (meetings.value.length >= MAX_MEETINGS) return false;
+        removed.delete(m.id);
+        added.set(m.id, m);
+        await store();
+        return true;
+      }),
+    remove: (id) =>
+      serial(async () => {
+        added.delete(id);
+        removed.add(id);
+        await store();
+      }),
     refresh,
   };
 }

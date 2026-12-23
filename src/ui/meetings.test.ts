@@ -273,6 +273,44 @@ describe("meetingStore across tabs", () => {
     expect(ids(tabA.meetings.value)).toEqual([z.id]);
   });
 
+  test("meetings scheduled in two tabs at the same moment are both kept", async () => {
+    const storage = sharedStorage();
+    const tabs = [await opened(tab(storage)), await opened(tab(storage))];
+    const list = [0, 1, 2, 3].map((i) => meeting({ start: NOW + (i + 1) * MIN }));
+    const done = await Promise.all(list.map((m, i) => tabs[i % 2]?.add(m)));
+    expect(done).toEqual([true, true, true, true]);
+    expect(ids(await stored(storage))).toEqual(ids(list));
+    for (const t of tabs) expect(t.saved.value).toBe(true);
+  });
+
+  test("with storage full, every meeting stays until the tab closes, and goes in once there is room", async () => {
+    const storage = sharedStorage();
+    const set = storage.setItem;
+    const before = meeting({ start: NOW + 5 * MIN });
+    const t = await opened(tab(storage));
+    await t.add(before);
+    storage.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    const a = meeting({ start: NOW + 10 * MIN });
+    const b = meeting({ start: NOW + 20 * MIN });
+    expect(await t.add(a)).toBe(true);
+    expect(await t.add(b)).toBe(true);
+    expect(ids(t.meetings.value)).toEqual([before.id, a.id, b.id]);
+    expect(t.saved.value).toBe(false);
+    // Another tab changed something else: this one reads the stored list again.
+    await t.refresh();
+    expect(ids(t.meetings.value)).toEqual([before.id, a.id, b.id]);
+    await t.remove(before.id);
+    expect(ids(t.meetings.value)).toEqual([a.id, b.id]);
+
+    storage.setItem = set;
+    const c = meeting({ start: NOW + 30 * MIN });
+    await t.add(c);
+    expect(t.saved.value).toBe(true);
+    expect(ids(await stored(storage))).toEqual([a.id, b.id, c.id]);
+  });
+
   test("the cap counts what is stored, not this tab's copy", async () => {
     const storage = sharedStorage();
     const tabA = await opened(tab(storage));
