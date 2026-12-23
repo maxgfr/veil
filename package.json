@@ -16,7 +16,7 @@
     "check-size": "bun scripts/check-size.ts"
   },
   "dependencies": {
-    "@noble/curves": "2.5.0",
+    "@noble/curves": "2.5.1",
     "@noble/hashes": "2.5.0",
     "@preact/signals": "2.11.4",
     "@sapphi-red/web-noise-suppressor": "0.4.2",
