@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   adoptStored,
+  applyDraft,
   defaultSettings,
   followOtherTabs,
   parseSettings,
@@ -109,6 +110,21 @@ describe("another tab", () => {
     await adoptStored(JSON.stringify({ ...defaultSettings(), nick: "Ana", stun: [] }));
     expect(settings.value.nick).toBe("Ana");
     expect(settings.value.stun).toEqual([]);
+  });
+
+  test("the Settings form saves what was changed in it, over what another tab saved meanwhile", () => {
+    const base = { ...defaultSettings(), nick: "Old" };
+    // Both forms are open; the other tab saves a new name and a TURN server.
+    const turn = { urls: "turns:turn.example:443", username: "u", credential: "" };
+    const current = { ...base, nick: "Ana", turn, language: "fr" };
+    const draft = { ...base, torrent: { ...base.torrent, enabled: false }, stun: [] };
+    expect(applyDraft(base, draft, current)).toEqual({
+      ...current,
+      torrent: { ...base.torrent, enabled: false },
+      stun: [],
+    });
+    // Changed in both: the form saved last wins.
+    expect(applyDraft(base, { ...base, nick: "Bea" }, current).nick).toBe("Bea");
   });
 
   test("a storage cleared elsewhere leaves this tab what it has", async () => {

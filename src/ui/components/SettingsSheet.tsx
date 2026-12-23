@@ -2,6 +2,7 @@ import type { JSX } from "preact";
 import { useEffect, useState } from "preact/hooks";
 import type { RoomSession } from "../session";
 import {
+  applyDraft,
   defaultSettings,
   parseUrlList,
   resetSettings,
@@ -47,6 +48,8 @@ export function SettingsSheet(props: {
   session?: RoomSession;
 }): JSX.Element {
   const [draft, setDraft] = useState<Settings>(settings.value);
+  // The preferences the form was opened with, to save only what was changed in it.
+  const [base, setBase] = useState<Settings>(settings.value);
   const [relays, setRelays] = useState("");
   const [trackers, setTrackers] = useState("");
   const [stun, setStun] = useState("");
@@ -58,6 +61,7 @@ export function SettingsSheet(props: {
   useEffect(() => {
     if (!props.open) return;
     const s = settings.value;
+    setBase(s);
     setDraft(s);
     setRelays(s.nostr.relays.join("\n"));
     setTrackers(s.torrent.trackers.join("\n"));
@@ -71,21 +75,14 @@ export function SettingsSheet(props: {
   }, [props.open, AiView]);
 
   const save = async () => {
-    const stored = await saveSettings({
+    const changed: Settings = {
       ...draft,
-      // Saved as soon as they are picked: never overwrite them with the draft.
-      audioDevice: settings.value.audioDevice,
-      videoDevice: settings.value.videoDevice,
-      noiseReduction: settings.value.noiseReduction,
-      screenQuality: settings.value.screenQuality,
-      layout: settings.value.layout,
-      videoFit: settings.value.videoFit,
-      language: settings.value.language,
-      ai: settings.value.ai,
       nostr: { ...draft.nostr, relays: parseUrlList(relays, ["wss://", "ws://"]) },
       torrent: { ...draft.torrent, trackers: parseUrlList(trackers, ["wss://", "ws://"]) },
       stun: parseUrlList(stun, ["stun:", "stuns:"]),
-    });
+    };
+    // Devices, language and the like are saved as soon as they are picked: they are not in the form.
+    const stored = await saveSettings(applyDraft(base, changed, settings.value));
     setUnsaved(!stored);
     if (stored) props.onClose();
   };
@@ -229,6 +226,7 @@ export function SettingsSheet(props: {
             class="btn btn-ghost"
             onClick={() => {
               void resetSettings().then((stored) => setUnsaved(!stored));
+              setBase(settings.value);
               const d = { ...defaultSettings(), nick: draft.nick };
               setDraft(d);
               setRelays(d.nostr.relays.join("\n"));

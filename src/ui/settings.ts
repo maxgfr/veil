@@ -242,6 +242,30 @@ export function adoptStored(raw: string | null, sealer: Sealer = turnSealer): Pr
   return bringBackTurn(sealer);
 }
 
+/**
+ * What the Settings form saves: the fields changed in it since it was opened with `base`, over the
+ * preferences as they are now. Another tab may have saved others meanwhile.
+ */
+export function applyDraft(base: Settings, draft: Settings, current: Settings): Settings {
+  const pick = <T>(from: T, to: T, now: T): T =>
+    JSON.stringify(from) === JSON.stringify(to) ? now : to;
+  return {
+    ...current,
+    nick: pick(base.nick, draft.nick, current.nick),
+    nostr: {
+      enabled: pick(base.nostr.enabled, draft.nostr.enabled, current.nostr.enabled),
+      relays: pick(base.nostr.relays, draft.nostr.relays, current.nostr.relays),
+    },
+    torrent: {
+      enabled: pick(base.torrent.enabled, draft.torrent.enabled, current.torrent.enabled),
+      trackers: pick(base.torrent.trackers, draft.torrent.trackers, current.torrent.trackers),
+    },
+    manual: { enabled: pick(base.manual.enabled, draft.manual.enabled, current.manual.enabled) },
+    stun: pick(base.stun, draft.stun, current.stun),
+    turn: pick(base.turn, draft.turn, current.turn),
+  };
+}
+
 /** Keeps the preferences in step with the other tabs, which fire `storage` events here. */
 export function followOtherTabs(target: EventTarget): void {
   target.addEventListener("storage", (e) => {

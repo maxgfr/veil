@@ -95,3 +95,29 @@ test("a change made in one tab is not undone by another one", async ({ browser }
   expect(stored).toMatchObject({ nick: "Ana", torrent: { enabled: true } });
   await a.ctx.close();
 });
+
+test("two Settings forms open at once each save only what was changed in them", async ({
+  browser,
+}) => {
+  const a = await member(browser, { persist: true });
+  const one = a.page;
+  await one.goto(`${BASE}/?nosw`);
+  const two = await a.ctx.newPage();
+  await two.goto(`${BASE}/?nosw`);
+  for (const page of [one, two]) {
+    await page.getByRole("button", { name: "Settings" }).click();
+    await expect(page.getByTestId("settings-sheet")).toBeVisible();
+  }
+
+  await one.getByTestId("settings-sheet").getByLabel("Your name").fill("Ana");
+  await one.getByTestId("settings-save").click();
+  await expect(one.getByTestId("settings-sheet")).not.toBeVisible();
+  await two.getByTestId("toggle-torrent").click();
+  await two.getByTestId("settings-save").click();
+  await expect(two.getByTestId("settings-sheet")).not.toBeVisible();
+  const stored = await one.evaluate(() =>
+    JSON.parse(localStorage.getItem("veil.settings.v1") ?? "{}"),
+  );
+  expect(stored).toMatchObject({ nick: "Ana", torrent: { enabled: true } });
+  await a.ctx.close();
+});
