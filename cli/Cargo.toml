@@ -24,7 +24,7 @@ futures-util = "0.3"
 pqbox = { version = "1.4.2", default-features = false, features = ["suite-max", "password"] }
 getrandom = { version = "0.4", features = ["sys_rng"] }
 rand_core = "0.10"
-k256 = { version = "0.13", features = ["schnorr"] }
+k256 = { version = "0.14", features = ["schnorr"] }
 rand = "0.10"
 flate2 = "1"
 clap = { version = "4", features = ["derive", "env"] }

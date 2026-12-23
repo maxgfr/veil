@@ -16,15 +16,7 @@ targets = [
 # Any vulnerability fails the build; unmaintained crates are reported for direct and transitive
 # dependencies alike, and ignored only with a reason below.
 unmaintained = "all"
-ignore = [
-    # Added 2026-12-04. Timing variability in `crypto-bigint` 0.5, through `ecdsa` 0.16: `k256`
-    # signs the Nostr signaling events with a key generated per relay connection (never stored,
-    # never a long-lived secret), and `p256` runs WebRTC's DTLS key exchange, whose ephemeral keys
-    # veil's own end-to-end encryption does not rely on (the post-quantum handshake is bound to the
-    # DTLS fingerprints and every message is sealed on top). No release of the 0.5 line is fixed;
-    # drop this once k256/p256 and webrtc move to `crypto-bigint` 0.7.
-    { id = "RUSTSEC-2026-0387", reason = "throwaway signing keys and DTLS ephemerals only; no fixed 0.5 release" },
-]
+ignore = []
 
 [licenses]
 allow = [

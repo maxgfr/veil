@@ -53,7 +53,7 @@ pub fn sign_event(sk: &SigningKey, content: &str, tags: Value) -> Value {
 /// A key for one relay connection, from the OS random number generator. It panics when the OS has no
 /// randomness to give, and for the one draw in 2^128 that is not a secret key.
 fn relay_key() -> SigningKey {
-    SigningKey::from_bytes(&random::<32>()).expect("a random 32-byte string is a secp256k1 secret key")
+    SigningKey::from_slice(&random::<32>()).expect("a random 32-byte string is a secp256k1 secret key")
 }
 
 pub fn spawn_nostr(url: String, inbound: Inbound) -> mpsc::UnboundedSender<OutCmd> {
@@ -332,6 +332,25 @@ mod tests {
         let sig = hex::decode(event["sig"].as_str().unwrap()).unwrap();
         let sig = k256::schnorr::Signature::try_from(sig.as_slice()).unwrap();
         sk.verifying_key().verify_raw(&id, &sig).unwrap();
+    }
+
+    /// What k256 0.13.4 gave for these inputs: a relay key, its public key and its signatures stay
+    /// the same across versions of the library, so old and new clients accept each other's events.
+    #[test]
+    fn a_relay_signature_is_the_one_of_k256_0_13() {
+        const PUBKEY: &str = "4f355bdcb7cc0af728ef3cceb9615d90684bb5b2ca5f859ab0f0b704075871aa";
+        const SIG: &str = concat!(
+            "9e0e5a7337ddc6df84b92828260a2f990e927fcf1b1b71a401e484581fcfd489",
+            "918187ec06d620fe41b008297fbd94024977868bf8e6e07d2623d9bae0cd387e"
+        );
+        let sk = SigningKey::from_slice(&[0x11u8; 32]).unwrap();
+        let id = [0x22u8; 32];
+        assert_eq!(hex::encode(sk.verifying_key().to_bytes()), PUBKEY);
+        assert_eq!(hex::encode(sk.sign_raw(&id, &[0x33u8; 32]).unwrap().to_bytes()), SIG);
+        let sig = hex::decode(SIG).unwrap();
+        let sig = k256::schnorr::Signature::try_from(sig.as_slice()).unwrap();
+        sk.verifying_key().verify_raw(&id, &sig).unwrap();
+        assert!(sk.verifying_key().verify_raw(&[0x23u8; 32], &sig).is_err());
     }
 
     #[test]
