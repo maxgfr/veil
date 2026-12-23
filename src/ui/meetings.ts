@@ -125,10 +125,7 @@ export function readMeetings(raw: string, now: number): Meeting[] | null {
 }
 
 export type MeetingStatus =
-  | { kind: "now" }
-  | { kind: "soon"; minutes: number }
-  | { kind: "ended" }
-  | null;
+  { kind: "now" } | { kind: "soon"; minutes: number } | { kind: "ended" } | null;
 
 export function meetingStatus(m: Meeting, now: number): MeetingStatus {
   if (now >= meetingEnd(m)) return { kind: "ended" };

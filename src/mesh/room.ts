@@ -127,9 +127,7 @@ export interface RoomEvents {
 const NETWORK_FAILURES: ReadonlySet<string> = new Set(["timeout", "unreachable"]);
 
 type Route =
-  | { kind: "external"; via?: readonly TransportName[] }
-  | { kind: "mesh" }
-  | { kind: "manual" };
+  { kind: "external"; via?: readonly TransportName[] } | { kind: "mesh" } | { kind: "manual" };
 
 interface PendingData {
   frame: GossipFrame;
