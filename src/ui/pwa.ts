@@ -1,13 +1,17 @@
 /**
  * Service worker registration. A new version is downloaded in the background
  * but only activated when the user accepts the "Update available" banner
- * (never mid-call).
+ * (never mid-call). Only the tab that accepted reloads: another one may be in
+ * a call. It keeps working on the files of its own version, which the service
+ * worker keeps while it is open, and goes on offering the update.
  */
 import { signal } from "@preact/signals";
 import { trustedScriptUrl } from "../security";
 
 export const updateReady = signal(false);
 let waiting: ServiceWorker | null = null;
+/** This tab accepted the update: it reloads once the new version is in charge. */
+let accepted = false;
 
 export function registerServiceWorker(): void {
   if (!("serviceWorker" in navigator) || location.protocol === "file:") return;
@@ -32,15 +36,19 @@ export function registerServiceWorker(): void {
       setInterval(() => void reg.update().catch(() => {}), 60 * 60_000);
     })
     .catch(() => {});
-  let reloading = false;
   navigator.serviceWorker.addEventListener("controllerchange", () => {
-    if (reloading || !waiting) return;
-    reloading = true;
+    if (!accepted) return;
+    accepted = false;
     location.reload();
   });
 }
 
 export function applyUpdate(): void {
-  if (waiting) waiting.postMessage({ type: "skip-waiting" });
-  else location.reload();
+  // Another tab may have put the new version in charge already.
+  if (waiting?.state === "installed") {
+    accepted = true;
+    waiting.postMessage({ type: "skip-waiting" });
+  } else {
+    location.reload();
+  }
 }

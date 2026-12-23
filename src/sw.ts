@@ -3,7 +3,8 @@
  * version are injected at build time) and serves it cache-first. A new
  * version installs in the background and waits: the page shows "Update
  * available" and only then asks it to take over, so a call is never
- * interrupted by an update.
+ * interrupted by an update. The files of the previous version stay while
+ * another tab may still run it, so what it loads later still exists.
  *
  * Only `veil-*` caches are ours: the origin is shared with other apps, which
  * keep their on-device models in `webllm/*` and `transformers-cache`.
@@ -18,7 +19,10 @@ interface SwScope {
   addEventListener(type: "fetch", fn: (e: FetchEvent) => void): void;
   addEventListener(type: "message", fn: (e: MessageEvent) => void): void;
   skipWaiting(): Promise<void>;
-  clients: { claim(): Promise<void> };
+  clients: {
+    claim(): Promise<void>;
+    matchAll(o: { type: "window"; includeUncontrolled: boolean }): Promise<readonly unknown[]>;
+  };
   location: Location;
 }
 
@@ -46,7 +50,10 @@ sw.addEventListener("install", (e) => {
 sw.addEventListener("activate", (e) => {
   e.waitUntil(
     (async () => {
-      for (const key of await caches.keys()) if (stale(key)) await caches.delete(key);
+      const tabs = await sw.clients.matchAll({ type: "window", includeUncontrolled: true });
+      // One tab at most: the one that accepted the update, about to reload.
+      if (tabs.length <= 1)
+        for (const key of await caches.keys()) if (stale(key)) await caches.delete(key);
       await sw.clients.claim();
     })(),
   );
@@ -69,7 +76,14 @@ sw.addEventListener("fetch", (e) => {
         if (shell) return shell;
       }
       const hit = await cache.match(req, { ignoreSearch: true });
-      return hit ?? fetch(req);
+      if (hit) return hit;
+      // A tab still on an earlier version: its files have other (hashed) names.
+      for (const key of await caches.keys()) {
+        if (!stale(key)) continue;
+        const old = await (await caches.open(key)).match(req, { ignoreSearch: true });
+        if (old) return old;
+      }
+      return fetch(req);
     })(),
   );
 });
