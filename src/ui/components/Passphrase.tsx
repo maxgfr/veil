@@ -13,7 +13,8 @@ export function Passphrase(props: {
     <span class="row">
       <input
         class="input"
-        type={shown ? "text" : "password"}
+        // Two objects, not one `type`: the types of an input are told apart by it, one at a time.
+        {...(shown ? ({ type: "text" } as const) : ({ type: "password" } as const))}
         value={props.value}
         // Never autofill a password saved for this origin: it would silently change the room.
         autoComplete="new-password"
