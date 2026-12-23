@@ -50,8 +50,14 @@ pub fn sign_event(sk: &SigningKey, content: &str, tags: Value) -> Value {
     json!({"id": hex::encode(id), "pubkey": pubkey, "created_at": created_at, "kind": NOSTR_KIND, "tags": tags, "content": content, "sig": hex::encode(sig.to_bytes())})
 }
 
+/// A key for one relay connection, from the OS random number generator. It panics when the OS has no
+/// randomness to give, and for the one draw in 2^128 that is not a secret key.
+fn relay_key() -> SigningKey {
+    SigningKey::from_bytes(&random::<32>()).expect("a random 32-byte string is a secp256k1 secret key")
+}
+
 pub fn spawn_nostr(url: String, inbound: Inbound) -> mpsc::UnboundedSender<OutCmd> {
-    let sk = SigningKey::random(&mut rand::rngs::OsRng);
+    let sk = relay_key();
     let own = hex::encode(sk.verifying_key().to_bytes());
     let (tx, mut rx) = mpsc::unbounded_channel::<OutCmd>();
     tokio::spawn(async move {
@@ -315,6 +321,18 @@ impl Signaling {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_keys_are_fresh_and_sign_valid_events() {
+        let sk = relay_key();
+        assert_ne!(sk.to_bytes(), relay_key().to_bytes());
+        let event = sign_event(&sk, "sealed", json!([["t", "00"]]));
+        assert_eq!(event["pubkey"], hex::encode(sk.verifying_key().to_bytes()));
+        let id = hex::decode(event["id"].as_str().unwrap()).unwrap();
+        let sig = hex::decode(event["sig"].as_str().unwrap()).unwrap();
+        let sig = k256::schnorr::Signature::try_from(sig.as_slice()).unwrap();
+        sk.verifying_key().verify_raw(&id, &sig).unwrap();
+    }
 
     #[test]
     fn dedup_key_survives_non_ascii_relay_content() {
