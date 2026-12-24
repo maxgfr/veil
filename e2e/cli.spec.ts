@@ -157,3 +157,21 @@ test("the CLI and a browser chat in the same room", async ({ browser }) => {
   });
   await a.ctx.close();
 });
+
+test("a file gone since it was offered ends the wait of those who accept it", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "veil-cli-"));
+  const src = join(dir, "gone.txt");
+  writeFileSync(src, "hello");
+  const sender = run(["send", src, "--nick", "Sender", ...NET]);
+  await expect.poll(() => sender.stdout[0] ?? "", { timeout: 15_000 }).toContain("#");
+  rmSync(src);
+  const link = sender.stdout[0] as string;
+  const receiver = run(["receive", link, "--yes", "--out", dir, "--nick", "Terminal", ...NET]);
+  await expect
+    .poll(() => receiver.stderr.join("\n"), { timeout: 40_000 })
+    .toContain("gone.txt cancelled by the sender");
+  expect(sender.stderr.join("\n")).toContain("gone.txt can no longer be read");
+  for (const p of [sender, receiver]) p.child.kill("SIGINT");
+  await Promise.all([sender.exited, receiver.exited]);
+  rmSync(dir, { recursive: true, force: true });
+});

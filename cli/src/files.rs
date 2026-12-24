@@ -146,7 +146,15 @@ fn stream(room: RoomHandle, peer_id: String, file: &OutgoingFile, from: u64, mut
     let (id, path, size, digest) = (file.id.clone(), file.path.clone(), file.size, file.sha256.clone());
     tokio::spawn(async move {
         let total = chunk_count(size);
-        let Ok(mut f) = File::open(&path) else { return };
+        // The file was moved, deleted or cut short since it was offered: whoever asked for it must not wait.
+        let unreadable = |e: std::io::Error| {
+            eprintln!("✗ {} can no longer be read: {e}", path.display());
+            room.send_file(&peer_id, Frame::Json(json!({"t": "cancel", "id": id})));
+        };
+        let mut f = match File::open(&path) {
+            Ok(f) => f,
+            Err(e) => return unreadable(e),
+        };
         for i in from..total {
             // A newer request (or a cancel) dropped our sender: stop.
             if acks.has_changed().is_err() {
@@ -159,8 +167,8 @@ fn stream(room: RoomHandle, peer_id: String, file: &OutgoingFile, from: u64, mut
             }
             let len = (size - i * CHUNK_SIZE).min(CHUNK_SIZE) as usize;
             let mut data = vec![0u8; len];
-            if f.seek(SeekFrom::Start(i * CHUNK_SIZE)).and_then(|_| f.read_exact(&mut data)).is_err() {
-                return;
+            if let Err(e) = f.seek(SeekFrom::Start(i * CHUNK_SIZE)).and_then(|_| f.read_exact(&mut data)) {
+                return unreadable(e);
             }
             room.send_file(&peer_id, Frame::Binary(encode_chunk(&id, i as u32, &data)));
         }
@@ -403,6 +411,21 @@ mod tests {
             assert_eq!(different.len(), 8, "{paths:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_can_no_longer_be_read_is_not_waited_for() {
+        let path = std::env::temp_dir().join(format!("veil-gone-{}", b64u(&random::<6>())));
+        std::fs::write(&path, b"abc").unwrap();
+        let mut files = [OutgoingFile::open(&path).unwrap()];
+        std::fs::remove_file(&path).unwrap();
+        let id = files[0].id.clone();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let room = RoomHandle { tx };
+        on_sender_ctrl(&room, &mut files, "aaaaaaaaaaaaaaaaaaaa", &json!({"t": "req", "id": id, "from": 0}));
+        let sent = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.expect("an answer");
+        let Some(crate::room::RoomCmd::SendFile { peer_id, frame: Frame::Json(msg) }) = sent else { panic!() };
+        assert_eq!((peer_id.as_str(), msg), ("aaaaaaaaaaaaaaaaaaaa", json!({"t": "cancel", "id": id})));
     }
 
     #[test]

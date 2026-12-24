@@ -378,7 +378,8 @@ async fn receive(link: String, out: PathBuf, yes: bool, once: bool, net: NetArgs
                             Err(e) => eprintln!("  cannot save: {e}"),
                         }
                     }
-                    RoomEvent::App { author, msg } if msg["type"] == "file-cancel" => {
+                    RoomEvent::App { author, msg } | RoomEvent::File { peer_id: author, frame: Frame::Json(msg) }
+                        if msg["type"] == "file-cancel" || msg["t"] == "cancel" => {
                         if let Some(mut f) = msg["id"].as_str().and_then(|id| files::take_cancelled(&mut incoming, &author, id)) {
                             f.abort();
                             eprintln!("✗ {} cancelled by the sender", f.name);
