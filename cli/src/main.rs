@@ -471,7 +471,7 @@ async fn chat(link: Option<String>, net: NetArgs) -> Result<()> {
                         println!("[{}] {clean}", names.of(&author));
                         if let Some(id) = msg["id"].as_str() { receipts.push(id.to_string()); }
                     } else if msg["type"] == "file-offer" {
-                        eprintln!("  {} offered a file ({}); use `veil receive` to get files", names.of(&author), msg["name"].as_str().unwrap_or("file"));
+                        eprintln!("  {} offered a file ({}); use `veil receive` to get files", names.of(&author), files::sanitize_name(msg["name"].as_str().unwrap_or("file")));
                     }
                 }
             }

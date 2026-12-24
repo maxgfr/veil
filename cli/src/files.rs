@@ -43,11 +43,16 @@ pub fn decode_chunk(b: &[u8]) -> Option<(String, u32, [u8; 32], &[u8])> {
     Some((id, index, hash, &b[37 + n..]))
 }
 
+/// Neither a control character, which can drive the terminal, nor one that turns around the text that follows it.
+pub fn printable(c: char) -> bool {
+    !c.is_control() && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 /// A safe file name: no directories, no control characters, never empty or hidden.
 pub fn sanitize_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or("");
     let cleaned: String =
-        base.chars().filter(|c| !c.is_control()).collect::<String>().trim().trim_start_matches('.').to_string();
+        base.chars().filter(|c| printable(*c)).collect::<String>().trim().trim_start_matches('.').to_string();
     if cleaned.is_empty() {
         "file".to_string()
     } else {
@@ -371,6 +376,8 @@ mod tests {
         assert_eq!(sanitize_name(".bashrc"), "bashrc");
         assert_eq!(sanitize_name("a\u{0}b\nc.txt"), "abc.txt");
         assert_eq!(sanitize_name("///"), "file");
+        // Shown as "invoiceexe.pdf" with the character that turns the rest around.
+        assert_eq!(sanitize_name("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
     }
 
     #[test]

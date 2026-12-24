@@ -616,8 +616,7 @@ impl Room {
         if pqbox::kem::PublicKey::from_bytes(&kem_pub).is_err() {
             return;
         }
-        let nick: String = p["nick"].as_str().unwrap_or("").trim().chars().take(40).collect();
-        let nick = if nick.is_empty() { "Guest".to_string() } else { nick };
+        let nick = nick_of(p);
         self.presence_frames.insert(author.to_string(), frame.clone());
         let is_new = !self.members.contains_key(author);
         self.members.insert(author.to_string(), Member { nick: nick.clone(), kem_pub, last_seen: Instant::now() });
@@ -738,9 +737,27 @@ impl Room {
     }
 }
 
+/// The name in a presence, "Guest" without one.
+fn nick_of(p: &Value) -> String {
+    let nick: String = p["nick"].as_str().unwrap_or("").chars().filter(|c| crate::files::printable(*c)).collect();
+    let nick: String = nick.trim().chars().take(40).collect();
+    if nick.is_empty() {
+        "Guest".to_string()
+    } else {
+        nick
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_cannot_drive_the_terminal() {
+        assert_eq!(nick_of(&json!({"nick": " Zoé 😀 "})), "Zoé 😀");
+        assert_eq!(nick_of(&json!({"nick": "Bob\u{1b}[2J\r\n+ Ana joined"})), "Bob[2J+ Ana joined");
+        assert_eq!(nick_of(&json!({"nick": "\u{1b}\u{7}"})), "Guest");
+    }
 
     fn slot(ready: bool, initiator: bool) -> Slot {
         let (tx, _) = mpsc::unbounded_channel();
