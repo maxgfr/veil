@@ -295,11 +295,15 @@ export function meetingStore(
         saved.value = false;
         return;
       }
+      // Other tabs filled the list meanwhile: what has no room in it goes on waiting here, or it
+      // would push out the last ones of the list.
+      const over = meetings.value.length - MAX_MEETINGS;
+      const waiting = new Set(over > 0 ? [...added.keys()].slice(-over) : []);
       try {
-        if (!(await write(meetings.value))) continue;
-        added.clear();
+        if (!(await write(meetings.value.filter((m) => !waiting.has(m.id))))) continue;
+        for (const id of [...added.keys()]) if (!waiting.has(id)) added.delete(id);
         removed.clear();
-        saved.value = true;
+        saved.value = waiting.size === 0;
         return;
       } catch (err) {
         // Storage full or blocked, or no sealing key: keep the in-memory list, and say it won't last.

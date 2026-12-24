@@ -320,6 +320,36 @@ describe("meetingStore across tabs", () => {
     expect(tabA.meetings.value.length).toBe(MAX_MEETINGS);
   });
 
+  test("meetings waiting for room never push the last ones out of the list", async () => {
+    const storage = sharedStorage();
+    const set = storage.setItem;
+    const tabA = await opened(tab(storage));
+    const tabB = await opened(tab(storage));
+    const first = Array.from({ length: MAX_MEETINGS - 2 }, (_, i) =>
+      meeting({ start: NOW + (i + 10) * MIN }),
+    );
+    for (const m of first) await tabB.add(m);
+    storage.setItem = () => {
+      throw new DOMException("full", "QuotaExceededError");
+    };
+    const mine = [meeting({ start: NOW + MIN }), meeting({ start: NOW + 2 * MIN })];
+    for (const m of mine) expect(await tabA.add(m)).toBe(true);
+    storage.setItem = set;
+    const late = [meeting({ start: NOW + 900 * MIN }), meeting({ start: NOW + 901 * MIN })];
+    for (const m of late) expect(await tabB.add(m)).toBe(true);
+
+    // One place for the two that wait: the other goes on waiting, and the tab says so.
+    await tabA.remove(first[0]?.id ?? "");
+    expect(tabA.saved.value).toBe(false);
+    expect(tabA.meetings.value.length).toBe(MAX_MEETINGS + 1);
+    const kept = ids(await stored(storage));
+    expect(kept).toContain(late[1]?.id ?? "");
+    expect(kept.length).toBe(MAX_MEETINGS);
+    await tabA.remove(first[1]?.id ?? "");
+    expect(tabA.saved.value).toBe(true);
+    expect(ids(await stored(storage))).toEqual(ids(tabA.meetings.value));
+  });
+
   test("a storage event from another tab updates the list", async () => {
     const storage = sharedStorage();
     const tabA = await opened(tab(storage));
