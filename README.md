@@ -3,6 +3,8 @@
 Private rooms between browsers: chat, files of any size and audio/video calls,
 peer-to-peer and end-to-end encrypted. No account, no backend, nothing stored.
 
+[![Demo: a friend joins from a link, shares his screen, chats and sends a file](docs/demo.webp)](https://veil.maxgfr.fr/)
+
 **→ [veil.maxgfr.fr](https://veil.maxgfr.fr/)** · installable as an app on phone and desktop.
 Terminal users get the same protocol with the [`veil` CLI](#cli).
 
