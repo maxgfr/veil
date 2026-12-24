@@ -10,7 +10,7 @@ use pqbox::hash::{Algorithm, Hasher};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
@@ -55,17 +55,21 @@ pub fn sanitize_name(name: &str) -> String {
     }
 }
 
-/// `dir/name`, or `dir/name (1).ext` etc. when it already exists.
-pub fn unique_path(dir: &Path, name: &str) -> PathBuf {
-    let p = dir.join(name);
-    if !p.exists() {
-        return p;
-    }
+/// Creates `dir/name`, or `dir/name (1).ext` etc. when it already exists: never a file that is there already, even
+/// one that another program has just made.
+fn create_unique(dir: &Path, name: &str) -> std::io::Result<(PathBuf, File)> {
     let (stem, ext) = match name.rfind('.') {
         Some(i) if i > 0 => (&name[..i], &name[i..]),
         _ => (name, ""),
     };
-    (1..).map(|i| dir.join(format!("{stem} ({i}){ext}"))).find(|p| !p.exists()).expect("a free name")
+    let mut path = dir.join(name);
+    for i in 1.. {
+        match File::create_new(&path) {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => path = dir.join(format!("{stem} ({i}){ext}")),
+            made => return made.map(|file| (path, file)),
+        }
+    }
+    unreachable!("a free name")
 }
 
 fn mime_of(name: &str) -> &'static str {
@@ -239,8 +243,7 @@ impl IncomingFile {
         else {
             bail!("malformed offer");
         };
-        let path = unique_path(dir, &sanitize_name(name));
-        let out = File::create(&path)?;
+        let (path, out) = create_unique(dir, &sanitize_name(name))?;
         Ok(Self {
             id: id.to_string(),
             from: from.to_string(),
@@ -368,6 +371,31 @@ mod tests {
         assert_eq!(sanitize_name(".bashrc"), "bashrc");
         assert_eq!(sanitize_name("a\u{0}b\nc.txt"), "abc.txt");
         assert_eq!(sanitize_name("///"), "file");
+    }
+
+    #[test]
+    fn two_receivers_never_write_the_same_file() {
+        let dir = std::env::temp_dir().join(format!("veil-same-{}", b64u(&random::<6>())));
+        for round in 0..50 {
+            let name = format!("report-{round}.pdf");
+            let start = std::sync::Barrier::new(8);
+            std::fs::create_dir_all(&dir).unwrap();
+            let paths: Vec<PathBuf> = std::thread::scope(|s| {
+                let all: Vec<_> = (0..8)
+                    .map(|_| {
+                        s.spawn(|| {
+                            let offer = json!({"id": "abcdefghijklmnop", "name": name, "size": 10});
+                            start.wait();
+                            IncomingFile::create(&dir, &offer, "aaaaaaaaaaaaaaaaaaaa").unwrap().path
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().unwrap()).collect()
+            });
+            let different: std::collections::HashSet<_> = paths.iter().collect();
+            assert_eq!(different.len(), 8, "{paths:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
