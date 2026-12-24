@@ -375,7 +375,11 @@ async fn receive(link: String, out: PathBuf, yes: bool, once: bool, net: NetArgs
                                 if linked.contains(&author) { f.request(&room); }
                                 incoming.insert(f.id.clone(), f);
                             }
-                            Err(e) => eprintln!("  cannot save: {e}"),
+                            Err(e) => {
+                                eprintln!("  cannot save: {e}");
+                                failed = true;
+                                if once { break; }
+                            }
                         }
                     }
                     RoomEvent::App { author, msg } | RoomEvent::File { peer_id: author, frame: Frame::Json(msg) }

@@ -1,6 +1,6 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -156,6 +156,26 @@ test("the CLI and a browser chat in the same room", async ({ browser }) => {
     timeout: 20_000,
   });
   await a.ctx.close();
+});
+
+test("the CLI fails when it cannot save the file it was asked to receive", async ({ browser }) => {
+  const dir = mkdtempSync(join(tmpdir(), "veil-cli-"));
+  chmodSync(dir, 0o555);
+  const a = await member(browser);
+  const link = await createRoom(a, "Browser");
+  const cli = run(["receive", link, "--yes", "--once", "--out", dir, "--nick", "Terminal", ...NET]);
+  await waitMembers(a.page, 1, 30_000);
+  await openChat(a.page);
+  await a.page.getByTestId("file-input").setInputFiles({
+    name: "a.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("hello"),
+  });
+  expect(await cli.exited).toBe(1);
+  expect(cli.stderr.join("\n")).toContain("cannot save");
+  await a.ctx.close();
+  chmodSync(dir, 0o755);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("a file gone since it was offered ends the wait of those who accept it", async () => {
