@@ -208,3 +208,28 @@ test("leaving while the recording is stopping still offers its files", async ({ 
   expect(a.errors).toEqual([]);
   await a.ctx.close();
 });
+
+test("a video downloaded after the audio was kept is asked about too", async ({ browser }) => {
+  const a = await member(browser);
+  await a.ctx.addInitScript(noSavePicker);
+  await createRoom(a, "Ada");
+  await closeSheets(a.page);
+  await a.page.getByTestId("toggle-mic").click();
+  await a.page.getByTestId("toggle-record").click();
+  await a.page.waitForTimeout(1500);
+  await a.page.getByTestId("toggle-record").click();
+  await expect(a.page.getByTestId("recording-sheet")).toBeVisible();
+  expect((await download(a.page, "recording-audio")).length).toBeGreaterThan(0);
+  const kept = a.page.getByTestId("recording-kept");
+  await kept.click();
+  await expect(kept).toHaveCount(0);
+
+  const cancelled = a.page.waitForEvent("download");
+  await a.page.getByTestId("recording-video").click();
+  await (await cancelled).cancel();
+  await expect(kept).toBeVisible();
+  await a.page.keyboard.press("Escape");
+  await expect(a.page.getByTestId("recording-unsaved")).toBeVisible();
+  expect(a.errors).toEqual([]);
+  await a.ctx.close();
+});

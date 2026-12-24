@@ -68,7 +68,7 @@ export interface RecordingFiles extends RecordingUrls {
   started: number;
   /** A download of one of its files was started: how it ended, the page never knows. */
   downloaded: boolean;
-  /** The user has one of its files (they said so), or there is none to save. */
+  /** The user has what they downloaded of it (they said so), or there is none to save. */
   saved: boolean;
 }
 
@@ -686,6 +686,8 @@ export class RoomSession {
 
   markRecordingDownloaded(files: RecordingFiles): void {
     files.downloaded = true;
+    // Of another part, after the user said that they have the first: it is asked about too.
+    files.saved = false;
     this.changed();
   }
 
