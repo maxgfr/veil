@@ -242,7 +242,14 @@ export class Chat {
     while (i > 0 && (this.messages[i - 1] as ChatMessage).ts > m.ts) i--;
     this.messages.splice(i, 0, m);
     if (this.messages.length > MAX_HISTORY) {
-      const dropped = this.messages.shift();
+      // A file is only within reach from its entry: it may not be saved yet.
+      const [dropped] = this.messages.splice(
+        Math.max(
+          0,
+          this.messages.findIndex((x) => !x.fileId),
+        ),
+        1,
+      );
       if (dropped) {
         this.ids.delete(dropped.id);
         this.resent.delete(dropped.id);

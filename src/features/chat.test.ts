@@ -239,4 +239,16 @@ describe("chat", () => {
     });
     expect(c.messages.map((m) => m.text)).toEqual(["first", "second"]);
   });
+
+  test("a long conversation drops old messages, never a file", () => {
+    const c = new Chat({ peerId: "cccccccccccccccccccc", send: async () => {}, onChange() {} });
+    const ts = Date.now();
+    c.addFileEntry("aaaaaaaaaaaaaaaaaaaa", "file-00000001", false, ts - 1);
+    for (let i = 0; i < 5001; i++)
+      c.onApp("aaaaaaaaaaaaaaaaaaaa", { type: "chat", id: `id-${10_000 + i}`, text: `${i}`, ts });
+    expect(c.messages.length).toBe(5000);
+    expect(c.messages[0]?.fileId).toBe("file-00000001");
+    expect(c.messages[1]?.text).toBe("2");
+    c.dispose();
+  });
 });
