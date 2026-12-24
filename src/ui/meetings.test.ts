@@ -320,6 +320,24 @@ describe("meetingStore across tabs", () => {
     expect(tabA.meetings.value.length).toBe(MAX_MEETINGS);
   });
 
+  test("a meeting a tab of an earlier version adds while its list is sealed is not dropped", async () => {
+    const storage = sharedStorage();
+    const [x, y] = [meeting({ start: NOW + 10 * MIN }), meeting({ start: NOW + 20 * MIN })];
+    storage.data.set("veil.meetings.v1", JSON.stringify([x]));
+    const slow: Sealer = {
+      ...sealer,
+      async seal(plain) {
+        if (!plain.includes(y.id)) storage.data.set("veil.meetings.v1", JSON.stringify([x, y]));
+        return sealer.seal(plain);
+      },
+    };
+    const t = await opened(meetingStore(storage, () => NOW, slow));
+    await t.refresh();
+    expect(ids(t.meetings.value)).toEqual([x.id, y.id]);
+    expect(ids(await stored(storage))).toEqual([x.id, y.id]);
+    expect(storage.data.has("veil.meetings.v1")).toBe(false);
+  });
+
   test("meetings waiting for room never push the last ones out of the list", async () => {
     const storage = sharedStorage();
     const set = storage.setItem;

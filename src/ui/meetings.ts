@@ -247,18 +247,15 @@ export function meetingStore(
           /* retain the authenticated historical record */
         }
       }
-      // Lists from earlier versions (or a tab of one still open): seal them in, then drop them.
-      const older: Meeting[] = [];
-      const merged: string[] = [];
+      // A list from an earlier version (or a tab of one still open): seal it in, then drop it.
       const clear = storage.getItem(LEGACY_KEY);
-      if (clear !== null) {
-        older.push(...parseMeetings(clear, now()));
-        merged.push(LEGACY_KEY);
-      }
-      if (!merged.length) return stored;
-      const list = parseMeetings(JSON.stringify([...stored, ...older]), now());
+      if (clear === null) return stored;
+      const list = parseMeetings(
+        JSON.stringify([...stored, ...parseMeetings(clear, now())]),
+        now(),
+      );
       try {
-        await write(list, merged);
+        await write(list, clear);
       } catch {
         // No sealing key yet (storage blocked): keep the old copies until they can be sealed.
       }
@@ -269,16 +266,17 @@ export function meetingStore(
   };
 
   /**
-   * Stores the list sealed, then removes the earlier copies it now holds (`merged`). False, and
-   * nothing written, when the stored list is no longer the one `read` saw.
+   * Stores the list sealed, then removes the clear list it now holds (`merged`), unless a tab of an
+   * earlier version changed it since. False, and nothing written, when the stored list is no longer
+   * the one `read` saw.
    */
-  const write = async (list: Meeting[], merged: string[] = []): Promise<boolean> => {
+  const write = async (list: Meeting[], merged: string | null = null): Promise<boolean> => {
     if (!storage) throw new Error("no storage");
     const text = await sealer.seal(JSON.stringify(list));
     if (storage.getItem(KEY) !== seen) return false;
     storage.setItem(KEY, text);
     seen = text;
-    for (const k of merged) storage.removeItem(k);
+    if (merged !== null && storage.getItem(LEGACY_KEY) === merged) storage.removeItem(LEGACY_KEY);
     return true;
   };
 
