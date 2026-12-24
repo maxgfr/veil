@@ -127,6 +127,20 @@ describe("another tab", () => {
     expect(applyDraft(base, { ...base, nick: "Bea" }, current).nick).toBe("Bea");
   });
 
+  test("the URL and the username of a TURN server changed in two tabs are both kept", () => {
+    const turn = { urls: "turns:old.example:443", username: "old", credential: "c" };
+    const base = { ...defaultSettings(), turn };
+    const current = { ...base, turn: { ...turn, username: "new" } };
+    const draft = { ...base, turn: { ...turn, urls: "turns:new.example:443" } };
+    expect(applyDraft(base, draft, current).turn).toEqual({
+      urls: "turns:new.example:443",
+      username: "new",
+      credential: "c",
+    });
+    // Taken out in one of them: it is out.
+    expect(applyDraft(base, { ...base, turn: null }, current).turn).toBe(null);
+  });
+
   test("a storage cleared elsewhere leaves this tab what it has", async () => {
     settings.value = { ...defaultSettings(), nick: "Ana" };
     await adoptStored(null);

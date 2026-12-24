@@ -250,6 +250,14 @@ export function adoptStored(raw: string | null, sealer: Sealer = turnSealer): Pr
 export function applyDraft(base: Settings, draft: Settings, current: Settings): Settings {
   const pick = <T>(from: T, to: T, now: T): T =>
     JSON.stringify(from) === JSON.stringify(to) ? now : to;
+  const pickTurn = (from: TurnServer | null, to: TurnServer | null, now: TurnServer | null) =>
+    from && to && now
+      ? {
+          urls: pick(from.urls, to.urls, now.urls),
+          username: pick(from.username, to.username, now.username),
+          credential: pick(from.credential, to.credential, now.credential),
+        }
+      : pick(from, to, now);
   return {
     ...current,
     nick: pick(base.nick, draft.nick, current.nick),
@@ -263,7 +271,7 @@ export function applyDraft(base: Settings, draft: Settings, current: Settings): 
     },
     manual: { enabled: pick(base.manual.enabled, draft.manual.enabled, current.manual.enabled) },
     stun: pick(base.stun, draft.stun, current.stun),
-    turn: pick(base.turn, draft.turn, current.turn),
+    turn: pickTurn(base.turn, draft.turn, current.turn),
   };
 }
 
