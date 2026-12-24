@@ -121,3 +121,30 @@ test("two Settings forms open at once each save only what was changed in them", 
   expect(stored).toMatchObject({ nick: "Ana", torrent: { enabled: true } });
   await a.ctx.close();
 });
+
+test("a TURN URL erased to type another one keeps the username and the password", async ({
+  browser,
+}) => {
+  const a = await member(browser, { persist: true });
+  const page = a.page;
+  await page.goto(`${BASE}/?nosw`);
+  await page.getByRole("button", { name: "Settings" }).click();
+  const url = page.getByPlaceholder("turns:turn.example.com:443");
+  await url.fill("turns:old.example.com:443");
+  await page.getByLabel("TURN username").fill("ana");
+  await page.getByLabel("TURN credential").fill("hunter2-turn");
+  await page.getByTestId("settings-save").click();
+  await expect(page.getByTestId("settings-sheet")).not.toBeVisible();
+
+  await page.getByRole("button", { name: "Settings" }).click();
+  await url.fill("");
+  await url.pressSequentially("turns:new.example.com:443");
+  await expect(page.getByLabel("TURN username")).toHaveValue("ana");
+  await expect(page.getByLabel("TURN credential")).toHaveValue("hunter2-turn");
+  // Left empty, there is no server at all.
+  await url.fill("");
+  await page.getByTestId("settings-save").click();
+  await expect(page.getByTestId("settings-sheet")).not.toBeVisible();
+  expect(await page.evaluate(dump)).not.toContain("example.com");
+  await a.ctx.close();
+});

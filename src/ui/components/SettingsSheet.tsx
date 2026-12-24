@@ -80,6 +80,7 @@ export function SettingsSheet(props: {
       nostr: { ...draft.nostr, relays: parseUrlList(relays, ["wss://", "ws://"]) },
       torrent: { ...draft.torrent, trackers: parseUrlList(trackers, ["wss://", "ws://"]) },
       stun: parseUrlList(stun, ["stun:", "stuns:"]),
+      turn: draft.turn?.urls ? draft.turn : null,
     };
     // Devices, language and the like are saved as soon as they are picked: they are not in the form.
     const stored = await saveSettings(applyDraft(base, changed, settings.value));
@@ -88,10 +89,9 @@ export function SettingsSheet(props: {
   };
 
   const turn = draft.turn ?? { urls: "", username: "", credential: "" };
-  const setTurn = (patch: Partial<typeof turn>) => {
-    const next = { ...turn, ...patch };
-    setDraft({ ...draft, turn: next.urls ? next : null });
-  };
+  // Without a URL there is no server, but only once saved: another one may be about to be typed.
+  const setTurn = (patch: Partial<typeof turn>) =>
+    setDraft({ ...draft, turn: { ...turn, ...patch } });
 
   return (
     <Sheet open={props.open} onClose={props.onClose} title="Settings" wide testid="settings-sheet">
